@@ -44,7 +44,10 @@ def run():
     assert model["platform_admins"] and model["admin_audit_log"], "models must define both new tables"
     for t, cols in NEW_COLS.items():
         assert all(c in model[t] for c in cols), (t, "models must declare the new columns")
-    # pre-0019 state
+    # pre-0019 state (also without what migrations 0020/0021 add, since the DB was built from the models)
+    con.execute("ALTER TABLE attendance_records DROP COLUMN late")  # migration 0021
+    con.execute("DROP TABLE parent_requests")
+    con.execute("DROP TABLE announcements")
     con.execute("DROP TABLE admin_audit_log")
     con.execute("DROP TABLE platform_admins")
     for t, cols in NEW_COLS.items():
@@ -73,7 +76,7 @@ def run():
         assert set(got) == set(model[t]), (t, set(got) ^ set(model[t]))
         for name, (_, notnull) in model[t].items():
             assert got[name][1] == notnull, (t, name, "nullability differs from models")
-    assert con.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "0019"
+    assert con.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "0025"  # head; 0020 adds two tables, 0021 one column, 0022 drops teachers.is_owner, 0023 adds notifications, 0024 messaging, 0025 auth_lockouts
     # 2. existing data untouched; new created_at NULL; admin_banned defaults to false
     assert con.execute("SELECT created_at FROM teachers WHERE id='t1'").fetchone() == (None,)
     assert con.execute("SELECT admin_banned, grace_until FROM subscriptions WHERE id='sub1'").fetchone() == (0, None)

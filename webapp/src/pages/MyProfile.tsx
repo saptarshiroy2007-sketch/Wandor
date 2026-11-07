@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
+import LoadingScreen from '../components/LoadingScreen';
 import Layout from '../components/Layout';
 import {
   getRole, getMyProfile, updateMyProfile,
   getMyStudentProfile, updateMyStudentProfile,
   getMyInstituteProfile, updateMyInstituteProfile,
-  uploadProfilePhoto, MyProfile as MyProfileData,
+  uploadProfilePhoto, resolveApiUrl, MyProfile as MyProfileData,
 } from '../api/client';
+import { errText } from '../lib/errors';
 
 // One screen, three backends - teacher/student/institute_admin each have their own
 // get/update pair (see client.ts), picked at the top based on the logged-in role.
@@ -65,8 +67,8 @@ export default function MyProfile() {
       }
       setProfile(updated);
       setSaved(true);
-    } catch (err: any) {
-      setSaveError(err?.response?.data?.detail || 'Could not save changes');
+    } catch (err) {
+      setSaveError(errText(err, 'Could not save changes'));
     } finally {
       setSaving(false);
     }
@@ -81,8 +83,8 @@ export default function MyProfile() {
       const url = await uploadProfilePhoto(role, file);
       setProfile((p) => (p ? { ...p, photo_url: url } : p));
       load(); // completion % changes once a photo is set - refresh rather than guess it client-side
-    } catch (err: any) {
-      setPhotoError(err?.response?.data?.detail || 'Could not upload photo');
+    } catch (err) {
+      setPhotoError(errText(err, 'Could not upload photo'));
     } finally {
       setPhotoUploading(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -93,7 +95,7 @@ export default function MyProfile() {
     return (
       <Layout>
         <h1>My Profile</h1>
-        <p className="empty">Loading…</p>
+        <LoadingScreen inline messages={['Loading your profile…']} />
       </Layout>
     );
   }
@@ -124,7 +126,7 @@ export default function MyProfile() {
             title="Change photo"
           >
             {profile.photo_url
-              ? <img src={profile.photo_url} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+              ? <img src={resolveApiUrl(profile.photo_url)} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
               : (profile.name?.[0]?.toUpperCase() || '?')}
           </div>
           <div style={{ flex: 1 }}>

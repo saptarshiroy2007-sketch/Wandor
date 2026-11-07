@@ -1,14 +1,18 @@
 import { useEffect, useState } from 'react';
-import { getInstitute, updateInstitute, listInstituteTeachers, createTeacher, deleteTeacher, setTeacherBatches, listInstituteBatches, createInstituteBatch, BatchOut } from '../api/client';
-import { Link } from 'react-router-dom';
+import { getInstitute, updateInstitute, listInstituteTeachers, createTeacher, deleteTeacher, setTeacherBatches, listInstituteBatches, createInstituteBatch, renameInstituteBatch, deleteInstituteBatch, BatchOut } from '../api/client';
+import { Link, useLocation } from 'react-router-dom';
 import Layout from '../components/Layout';
+import BatchManager from '../components/BatchManager';
+import InstituteOverview from '../components/InstituteOverview';
+import { ListSkeleton, EmptyState, ErrorState } from '../components/ListState';
+import { errText } from '../lib/errors';
 
 interface InstituteOut {
   id: string; name: string; owner_phone: string; plan: string; created_at: string;
 }
 
 interface TeacherOut {
-  id: string; name: string; phone: string; is_owner: boolean; batches?: BatchOut[];
+  id: string; name: string; phone: string; batches?: BatchOut[];
 }
 
 export default function InstituteDashboard() {
@@ -22,28 +26,32 @@ export default function InstituteDashboard() {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
-  const [isOwner, setIsOwner] = useState(false);
   const [newBatchIds, setNewBatchIds] = useState<string[]>([]);
   const [batches, setBatches] = useState<BatchOut[]>([]);
   const [batchName, setBatchName] = useState('');
   const [batchError, setBatchError] = useState('');
   const [listError, setListError] = useState('');
+  const [teachersLoaded, setTeachersLoaded] = useState(false);
+  const [teachersFailed, setTeachersFailed] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editIds, setEditIds] = useState<string[]>([]);
 
-  const msg = (err: any, fb: string) => {
-    const d = err?.response?.data?.detail;
-    return typeof d === 'string' ? d : Array.isArray(d) ? d.map((x: any) => x.msg).join('; ') : fb;
-  };
   const toggle = (ids: string[], id: string) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]);
 
   function refresh() {
     getInstitute().then((inst) => { setInstitute(inst); setNameDraft(inst.name); });
-    listInstituteTeachers().then(setTeachers);
+    listInstituteTeachers().then((t) => { setTeachers(t); setTeachersFailed(false); }).catch(() => setTeachersFailed(true)).finally(() => setTeachersLoaded(true));
     listInstituteBatches().then(setBatches).catch(() => {});
   }
 
   useEffect(refresh, []);
+
+  // Sidebar entries (Teachers, Batches) and the quick actions are #hash anchors on this page.
+  const loc = useLocation();
+  useEffect(() => {
+    if (!loc.hash) { window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+    document.getElementById(loc.hash.slice(1))?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, [loc.hash, teachersLoaded]);
 
   async function handleSaveName(e: React.FormEvent) {
     e.preventDefault();
@@ -61,11 +69,11 @@ export default function InstituteDashboard() {
     setError('');
     setSaving(true);
     try {
-      await createTeacher({ name, phone, password, is_owner: isOwner, batch_ids: isOwner ? [] : newBatchIds });
-      setName(''); setPhone(''); setPassword(''); setIsOwner(false); setNewBatchIds([]);
+      await createTeacher({ name, phone, password, batch_ids: newBatchIds });
+      setName(''); setPhone(''); setPassword(''); setNewBatchIds([]);
       refresh();
-    } catch (err: any) {
-      setError(msg(err, 'Could not add teacher'));
+    } catch (err) {
+      setError(errText(err, 'Could not add teacher'));
     } finally {
       setSaving(false);
     }
@@ -74,7 +82,7 @@ export default function InstituteDashboard() {
   async function handleRemoveTeacher(id: string) {
     if (!confirm('Remove this teacher?')) return;
     setListError('');
-    try { await deleteTeacher(id); } catch (err: any) { setListError(msg(err, 'Could not remove teacher')); }
+    try { await deleteTeacher(id); } catch (err) { setListError(errText(err, 'Could not remove teacher')); }
     refresh();
   }
 
@@ -82,18 +90,19 @@ export default function InstituteDashboard() {
     e.preventDefault();
     setBatchError('');
     try { await createInstituteBatch(batchName.trim()); setBatchName(''); refresh(); }
-    catch (err: any) { setBatchError(msg(err, 'Could not create batch')); }
+    catch (err) { setBatchError(errText(err, 'Could not create batch')); }
   }
 
   async function handleSaveBatches(teacherId: string) {
     setListError('');
     try { await setTeacherBatches(teacherId, editIds); setEditingId(null); refresh(); }
-    catch (err: any) { setListError(msg(err, 'Could not update batches')); }
+    catch (err) { setListError(errText(err, 'Could not update batches')); }
   }
 
   return (
     <Layout>
-      <h1>Institute</h1>
+      <InstituteOverview instituteName={institute?.name || null} />
+      <div className="section-heading" id="profile"><div><span className="eyebrow">INSTITUTE PROFILE</span><h2>Workspace details</h2></div></div>
 
       {institute && (
         <form onSubmit={handleSaveName} className="card stack">
@@ -110,28 +119,24 @@ export default function InstituteDashboard() {
         </form>
       )}
 
-      <h2>Batches ({batches.length})</h2>
+      <div className="section-heading" id="batches"><div><span className="eyebrow">ORGANISE LEARNING</span><h2>Batches ({batches.length})</h2></div></div>
       <form onSubmit={handleAddBatch} className="card hstack">
         <input required maxLength={100} placeholder="New batch name" value={batchName} onChange={(e) => setBatchName(e.target.value)} style={{ flex: 1 }} />
         <button type="submit">Add batch</button>
       </form>
       {batchError && <p className="error">{batchError}</p>}
-      {batches.length > 0 && <p style={{ margin: '0 0 8px' }}>{batches.map((b) => b.name).join(' · ')}</p>}
+      <BatchManager batches={batches} rename={renameInstituteBatch} remove={deleteInstituteBatch} onChanged={refresh} />
 
-      <h2>Add a teacher</h2>
+      <div className="section-heading" id="add-teacher"><div><span className="eyebrow">GROW YOUR TEAM</span><h2>Add a teacher</h2></div></div>
       <form onSubmit={handleAddTeacher} className="card stack">
         <div className="hstack">
           <input required placeholder="Name" value={name} onChange={(e) => setName(e.target.value)} style={{ flex: 2 }} />
           <input required placeholder="Phone" value={phone} onChange={(e) => setPhone(e.target.value)} style={{ flex: 1 }} />
         </div>
         <input required placeholder="Login password for teacher" type="password" value={password} onChange={(e) => setPassword(e.target.value)} />
-        <label className="omr-option" style={{ padding: 0 }}>
-          <input type="checkbox" checked={isOwner} onChange={(e) => setIsOwner(e.target.checked)} />
-          <span className="omr-bubble square" /> Owner (can manage every batch)
-        </label>
-        {!isOwner && batches.length > 0 && (
+        {batches.length > 0 && (
           <div>
-            <label>Batches this teacher can manage</label>
+            <label>Batches this teacher can see and teach (they see nothing else)</label>
             {batches.map((b) => (
               <label key={b.id} className="omr-option" style={{ padding: '4px 0' }}>
                 <input type="checkbox" checked={newBatchIds.includes(b.id)} onChange={() => setNewBatchIds(toggle(newBatchIds, b.id))} />
@@ -144,20 +149,22 @@ export default function InstituteDashboard() {
         <button type="submit" disabled={saving}>{saving ? 'Adding…' : 'Add teacher'}</button>
       </form>
 
-      <h2>Teachers ({teachers.length})</h2>
+      <div className="section-heading" id="teachers"><div><span className="eyebrow">YOUR PEOPLE</span><h2>Teachers ({teachers.length})</h2></div></div>
       {listError && <p className="error">{listError}</p>}
-      {teachers.length === 0 ? (
-        <p className="empty">No teachers yet.</p>
+      {!teachersLoaded ? (
+        <ListSkeleton rows={2} />
+      ) : teachers.length === 0 && teachersFailed ? (
+        <ErrorState message="Could not load your teachers." onRetry={refresh} />
+      ) : teachers.length === 0 ? (
+        <EmptyState title="No teachers yet" hint="Add a teacher with the form above and assign them to batches." />
       ) : (
         teachers.map((t) => (
           <div className="card row" key={t.id}>
             <div>
               <div>{t.name} <span style={{ color: 'var(--muted)', fontSize: 13 }}>{t.phone}</span></div>
-              {t.is_owner ? <span className="badge">owner</span> : (
-                <p style={{ margin: '2px 0 0', fontSize: 13 }}>
-                  Batches: {t.batches && t.batches.length ? t.batches.map((b) => b.name).join(', ') : 'none assigned'}
-                </p>
-              )}
+              <p style={{ margin: '2px 0 0', fontSize: 13 }}>
+                Batches: {t.batches && t.batches.length ? t.batches.map((b) => b.name).join(', ') : 'none assigned'}
+              </p>
               {editingId === t.id && (
                 <div style={{ marginTop: 8 }}>
                   {batches.map((b) => (
@@ -174,7 +181,7 @@ export default function InstituteDashboard() {
               )}
             </div>
             <div className="hstack">
-              {!t.is_owner && editingId !== t.id && (
+              {editingId !== t.id && (
                 <button className="btn-ghost btn-sm" onClick={() => { setEditingId(t.id); setEditIds((t.batches || []).map((b) => b.id)); }}>Assign batches</button>
               )}
               <button className="btn-ghost btn-sm" onClick={() => handleRemoveTeacher(t.id)}>Remove</button>

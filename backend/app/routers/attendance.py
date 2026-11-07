@@ -4,13 +4,17 @@ from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..models import AttendanceRecord, ClassSession, Student, Teacher, NotificationLog, Batch
-from ..schemas import AttendanceMarkBulk, AttendanceOut, AttendanceSummary, BatchAttendanceAnalytics, StudentAttendanceRow
+from ..schemas import (
+    AttendanceMarkBulk, AttendanceMonth, AttendanceOut, AttendanceSummary, BatchAttendanceAnalytics,
+    StudentAttendanceRow,
+)
 from ..auth import get_current_teacher, get_current_student
 from ..services.notify import notify
+from ..services import inapp
 from ..services.access import assert_full_access
 from ..services.subscriptions import owner_for_teacher
-from ..scoping import owner_scope
-from ..timeutil import fmt_local, utcnow
+from ..scoping import teacher_scope, parent_request_scope, forbid_institute_teacher, owner_scope
+from ..timeutil import fmt_local, to_local, utcnow
 from ..models import ClassStatus
 
 router = APIRouter(prefix="/attendance", tags=["attendance"])
@@ -27,6 +31,7 @@ def _notify_absent_parents(db: Session, institute_id: str, session_id: str, abse
     if not session:
         return
     students = db.query(Student).filter(Student.id.in_(absent_student_ids)).all()
+    inapp.absent(db, session, students)  # first: the in-app row must not depend on the phone/WhatsApp path
     for s in students:
         if not s.parent_phone:
             continue
@@ -51,7 +56,7 @@ def mark_attendance(
     Upserts - calling this again for the same class re-marks rather than duplicating rows."""
     assert_full_access(db, owner_for_teacher(teacher), 'Attendance')
     session = db.query(ClassSession).filter(
-        ClassSession.id == payload.class_session_id, owner_scope(ClassSession, teacher)
+        ClassSession.id == payload.class_session_id, teacher_scope(db, ClassSession, teacher)
     ).first()
     if not session:
         raise HTTPException(status_code=404, detail="Class session not found")
@@ -65,7 +70,7 @@ def mark_attendance(
     # ...and only for students who are in that class's batch.
     valid_student_ids = {
         s.id for s in db.query(Student.id).filter(
-            owner_scope(Student, teacher),
+            teacher_scope(db, Student, teacher),
             Student.batch_id == session.batch_id,
             Student.id.in_([m.student_id for m in payload.marks]),
         ).all()
@@ -89,6 +94,7 @@ def mark_attendance(
         was_present_or_unmarked = existing.present if existing else True
         if existing:
             existing.present = mark.present
+            existing.late = mark.late
             existing.marked_by_teacher_id = teacher.id
             results.append(existing)
         else:
@@ -97,6 +103,7 @@ def mark_attendance(
                 class_session_id=payload.class_session_id,
                 student_id=mark.student_id,
                 present=mark.present,
+                late=mark.late,
                 marked_by_teacher_id=teacher.id,
             )
             db.add(record)
@@ -120,7 +127,7 @@ def get_class_attendance(
     teacher: Teacher = Depends(get_current_teacher),
 ):
     session = db.query(ClassSession).filter(
-        ClassSession.id == class_session_id, owner_scope(ClassSession, teacher)
+        ClassSession.id == class_session_id, teacher_scope(db, ClassSession, teacher)
     ).first()
     if not session:
         raise HTTPException(status_code=404, detail="Class session not found")
@@ -141,8 +148,43 @@ def _summary_for(db: Session, student_id: str) -> AttendanceSummary:
     )
     total = len(records)
     present = sum(1 for r in records if r.present)
+    late = sum(1 for r in records if r.present and r.late)
     pct = round((present / total) * 100, 1) if total else 0.0
-    return AttendanceSummary(student_id=student_id, total_classes=total, present_count=present, attendance_pct=pct)
+    return AttendanceSummary(student_id=student_id, total_classes=total, present_count=present,
+                             attendance_pct=pct, late_count=late)
+
+
+def _monthly_for(db: Session, student_id: str, months: int = 6) -> list[AttendanceMonth]:
+    """One entry per calendar month (display time zone), oldest first, ending with the current month.
+    Months with no marked class are still listed (all zeros) so the chart keeps a steady axis.
+    A class belongs to the month its start time falls in; cancelled classes never count."""
+    months = max(1, min(months, 12))
+    now = to_local(utcnow())
+    keys = []
+    y, m = now.year, now.month
+    for _ in range(months):
+        keys.append((y, m))
+        m -= 1
+        if m == 0:
+            y, m = y - 1, 12
+    keys.reverse()
+    buckets = {k: [0, 0, 0] for k in keys}  # on_time, late, absent
+    rows = (
+        db.query(AttendanceRecord, ClassSession.start_time)
+        .join(ClassSession, ClassSession.id == AttendanceRecord.class_session_id)
+        .filter(AttendanceRecord.student_id == student_id, ClassSession.status != ClassStatus.cancelled)
+        .all()
+    )
+    for rec, start in rows:
+        loc = to_local(start)
+        b = buckets.get((loc.year, loc.month))
+        if b is None:
+            continue
+        b[1 if (rec.present and rec.late) else 0 if rec.present else 2] += 1
+    return [
+        AttendanceMonth(month=f"{y}-{m:02d}", on_time=b[0], late=b[1], absent=b[2], total=sum(b))
+        for (y, m), b in ((k, buckets[k]) for k in keys)
+    ]
 
 
 @router.get("/student/{student_id}/summary", response_model=AttendanceSummary)
@@ -152,7 +194,7 @@ def student_attendance_summary_for_teacher(
     teacher: Teacher = Depends(get_current_teacher),
 ):
     student = db.query(Student).filter(
-        Student.id == student_id, owner_scope(Student, teacher)
+        Student.id == student_id, teacher_scope(db, Student, teacher)
     ).first()
     if not student:
         raise HTTPException(status_code=404, detail="Student not found")
@@ -169,12 +211,12 @@ def batch_attendance_analytics(
     so at-risk students (the ones who need a call home) surface at the top instead
     of being buried in an alphabetical roster."""
     assert_full_access(db, owner_for_teacher(teacher), 'Analytics')
-    batch = db.query(Batch).filter(Batch.id == batch_id, owner_scope(Batch, teacher)).first()
+    batch = db.query(Batch).filter(Batch.id == batch_id, teacher_scope(db, Batch, teacher)).first()
     if not batch:
         raise HTTPException(status_code=404, detail="Batch not found")
 
     students = db.query(Student).filter(
-        owner_scope(Student, teacher), Student.batch_id == batch_id
+        teacher_scope(db, Student, teacher), Student.batch_id == batch_id
     ).all()
     if not students:
         raise HTTPException(status_code=404, detail="No students found in this batch")

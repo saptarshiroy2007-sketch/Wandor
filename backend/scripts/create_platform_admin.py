@@ -10,6 +10,7 @@ from app.database import SessionLocal
 from app.models import PlatformAdmin
 from app.auth import hash_password
 from app.schemas import normalize_phone
+from app.services import lockout
 
 
 def main():
@@ -31,6 +32,7 @@ def main():
         else:
             db.add(PlatformAdmin(phone=phone, hashed_password=hash_password(args.password)))
             msg = f"Created platform admin {phone}"
+        lockout.clear(db, lockout.ADMIN_LOGIN, phone, commit=False)  # a reset also lifts any wrong-guess lock
         db.commit()
         print(msg)
     finally:

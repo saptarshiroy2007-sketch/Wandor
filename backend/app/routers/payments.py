@@ -26,7 +26,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from ..auth import get_current_teacher, get_current_student
+from ..auth import get_current_freelance_teacher, get_current_student
 from ..database import get_db, settings
 from ..ratelimit import rate_limit
 from ..models import FeePayment, FeeRecord, Teacher, Student, Batch, Institute, WebhookEvent
@@ -129,7 +129,7 @@ def _payment_for_order(db: Session, order_id: Optional[str]) -> Optional[FeePaym
 
 # ---------- Teacher: manage fees ----------
 @router.get("/due", response_model=list[FeeRecordOut])
-def list_due_fees(db: Session = Depends(get_db), teacher: Teacher = Depends(get_current_teacher)):
+def list_due_fees(db: Session = Depends(get_db), teacher: Teacher = Depends(get_current_freelance_teacher)):
     """Unpaid fees only, scoped to this teacher's own data (owner_scope handles both the
     institute-shared case and the independent-teacher-private case - see
     app/scoping.py). Kept for older callers; the fee tracker page uses /records."""
@@ -143,7 +143,7 @@ def list_due_fees(db: Session = Depends(get_db), teacher: Teacher = Depends(get_
 
 @router.get("/records", response_model=List[FeeRecordDetail])
 def list_fee_records(paid: Optional[bool] = None, db: Session = Depends(get_db),
-                     teacher: Teacher = Depends(get_current_teacher)):
+                     teacher: Teacher = Depends(get_current_freelance_teacher)):
     """Every fee (paid and unpaid) with the student's name - newest due date first."""
     q = (
         db.query(FeeRecord).join(FeeRecord.student)
@@ -156,7 +156,7 @@ def list_fee_records(paid: Optional[bool] = None, db: Session = Depends(get_db),
 
 @router.post("/fees", response_model=FeeCreateResult)
 def create_fees(payload: FeeCreate, background_tasks: BackgroundTasks, db: Session = Depends(get_db),
-                teacher: Teacher = Depends(get_current_teacher)):
+                teacher: Teacher = Depends(get_current_freelance_teacher)):
     """Creates one fee record per targeted student (explicit ids and/or a whole batch)."""
     if not payload.student_ids and not payload.batch_id:
         raise HTTPException(status_code=400, detail="Pick at least one student or a batch")
@@ -199,7 +199,7 @@ def create_fees(payload: FeeCreate, background_tasks: BackgroundTasks, db: Sessi
 def mark_fee_paid_manually(fee_id: str, background_tasks: BackgroundTasks,
                            payload: Optional[ManualPaymentRequest] = None,
                            db: Session = Depends(get_db),
-                           teacher: Teacher = Depends(get_current_teacher)):
+                           teacher: Teacher = Depends(get_current_freelance_teacher)):
     """For money collected outside the app (cash, direct UPI, cheque). No body = the whole
     balance. `amount` records a part-payment - the teacher can always do this, whether or
     not the fee allows payers to pay in instalments online."""
@@ -220,7 +220,7 @@ def mark_fee_paid_manually(fee_id: str, background_tasks: BackgroundTasks,
 
 
 @router.delete("/fees/{fee_id}")
-def delete_fee(fee_id: str, db: Session = Depends(get_db), teacher: Teacher = Depends(get_current_teacher)):
+def delete_fee(fee_id: str, db: Session = Depends(get_db), teacher: Teacher = Depends(get_current_freelance_teacher)):
     """Only fees nobody has paid anything on - received money is part of the ledger and
     stays (abandoned, unpaid checkout attempts go with the fee)."""
     fee = _scoped_fee(db, teacher, fee_id)
@@ -233,7 +233,7 @@ def delete_fee(fee_id: str, db: Session = Depends(get_db), teacher: Teacher = De
 
 @router.get("/receipts/{payment_id}", response_model=ReceiptOut)
 def teacher_receipt(payment_id: str, db: Session = Depends(get_db),
-                    teacher: Teacher = Depends(get_current_teacher)):
+                    teacher: Teacher = Depends(get_current_freelance_teacher)):
     payment = (
         db.query(FeePayment).join(FeeRecord, FeeRecord.id == FeePayment.fee_record_id)
         .join(Student, Student.id == FeeRecord.student_id)
@@ -244,7 +244,7 @@ def teacher_receipt(payment_id: str, db: Session = Depends(get_db),
 
 
 @router.get("/payout-status", response_model=PayoutStatus)
-def payout_status(db: Session = Depends(get_db), teacher: Teacher = Depends(get_current_teacher)):
+def payout_status(db: Session = Depends(get_db), teacher: Teacher = Depends(get_current_freelance_teacher)):
     """Can this teacher's students pay online yet? Both a linked payout account AND a
     plan that includes online fee collection are needed."""
     owner = subs.owner_for_teacher(teacher)
@@ -255,7 +255,7 @@ def payout_status(db: Session = Depends(get_db), teacher: Teacher = Depends(get_
 
 
 @router.post("/send-reminders-now")
-def trigger_fee_reminders(db: Session = Depends(get_db), teacher: Teacher = Depends(get_current_teacher)):
+def trigger_fee_reminders(db: Session = Depends(get_db), teacher: Teacher = Depends(get_current_freelance_teacher)):
     """Manual override for the daily cron job (services/fee_reminders.py) - scoped to
     the calling teacher's own data only, never a global sweep. institute_id for an
     institute-affiliated teacher (shared with teammates, as intended); teacher_id for

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import LoadingScreen from '../components/LoadingScreen';
+import { useNavigate } from 'react-router-dom';
 import {
   listPlans, getBillingStatus, startSubscription, verifySubscription, cancelSubscription, changePlan,
   quoteUpgrade, startUpgrade, verifyUpgrade, listInvoices,
@@ -8,6 +9,7 @@ import {
 import { openCheckout, CheckoutDismissed } from '../lib/razorpay';
 import { inrPaise, fmtDate } from '../lib/money';
 import Layout from '../components/Layout';
+import { errText, errStatus } from '../lib/errors';
 
 function statusLine(b: BillingStatus): string {
   switch (b.status) {
@@ -29,6 +31,7 @@ function statusLine(b: BillingStatus): string {
 const limitText = (n: number | null, noun: string) => (n === null ? `Unlimited ${noun}` : `Up to ${n} ${noun}`);
 
 export default function Billing() {
+  const navigate = useNavigate();
   const [plans, setPlans] = useState<Plan[]>([]);
   const [billing, setBilling] = useState<BillingStatus | null>(null);
   const [cycle, setCycle] = useState<BillingCycle>('monthly');
@@ -40,6 +43,11 @@ export default function Billing() {
 
   function loadInvoices() {
     listInvoices().then(setInvoices).catch(() => setInvoices([])); // 403 for team members: just no list
+  }
+
+  // The webhook can take longer than one 5 s wait to apply a payment: check a few more times.
+  function refreshSoon() {
+    [5000, 12000, 25000].forEach((ms) => setTimeout(refresh, ms));
   }
 
   function refresh() {
@@ -78,17 +86,17 @@ export default function Billing() {
           // Checkout finished but Razorpay hasn't confirmed the charge yet (UPI can lag).
           // Say so instead of claiming an upgrade that hasn't happened; the webhook applies it.
           setNotice('Payment received — your plan will update within a minute.');
-          setTimeout(refresh, 5000);
+          refreshSoon();
         }
       } catch {
         // Payment went through at Razorpay; only our instant confirmation failed. The
         // webhook will update the plan on its own - don't make it look like a failure.
         setNotice('Payment received. Your plan will update within a minute — refresh to check.');
-        setTimeout(refresh, 5000);
+        refreshSoon();
       }
-    } catch (err: any) {
+    } catch (err) {
       if (!(err instanceof CheckoutDismissed)) {
-        setError(err?.response?.data?.detail || err?.message || 'Could not start the subscription.');
+        setError(errText(err, err instanceof Error ? err.message : 'Could not start the subscription.'));
       }
     } finally {
       setBusy(null);
@@ -99,8 +107,8 @@ export default function Billing() {
     setError(''); setNotice(''); setBusy(plan.key);
     try {
       setQuote(await quoteUpgrade(plan.key));
-    } catch (err: any) {
-      setError(err?.response?.data?.detail || 'Could not price the upgrade.');
+    } catch (err) {
+      setError(errText(err, 'Could not price the upgrade.'));
     } finally {
       setBusy(null);
     }
@@ -110,7 +118,7 @@ export default function Billing() {
     if (!quote) return;
     setError(''); setNotice(''); setBusy('upgrade');
     try {
-      const o = await startUpgrade(quote.to_plan);
+      const o = await startUpgrade(quote.to_plan, quote.total_paise);
       const res = await openCheckout({
         key: o.key_id,
         order_id: o.order_id,
@@ -130,19 +138,23 @@ export default function Billing() {
         setBilling(updated);
         loadInvoices();
         setNotice(`You're now on ${updated.plan_label}. Thank you!`);
-      } catch (err: any) {
-        const detail: string = err?.response?.data?.detail || '';
-        if (err?.response?.status === 409 && /refund/i.test(detail)) {
+      } catch (err) {
+        const detail: string = errText(err, '');
+        if (errStatus(err) === 409 && /refund/i.test(detail)) {
           setError(detail); // money was taken but the upgrade could not be applied
         } else {
           // Payment went through at Razorpay; the webhook applies the upgrade on its own.
           setNotice('Payment received. Your plan will upgrade within a minute — refresh to check.');
-          setTimeout(refresh, 5000);
+          refreshSoon();
         }
       }
-    } catch (err: any) {
-      if (!(err instanceof CheckoutDismissed)) {
-        setError(err?.response?.data?.detail || err?.message || 'Could not start the upgrade.');
+    } catch (err) {
+      if (errStatus(err) === 409 && /price changed/i.test(errText(err, ''))) {
+        // The price moved since the quote was shown (e.g. a day rolled over): show the new one.
+        setError(errText(err, 'The price changed. Please review the new price.'));
+        try { setQuote(await quoteUpgrade(quote.to_plan)); } catch { setQuote(null); }
+      } else if (!(err instanceof CheckoutDismissed)) {
+        setError(errText(err, err instanceof Error ? err.message : 'Could not start the upgrade.'));
       }
     } finally {
       setBusy(null);
@@ -150,13 +162,13 @@ export default function Billing() {
   }
 
   async function handleChange(plan: Plan) {
-    setError(''); setNotice(''); setBusy(plan.key);
+    setError(''); setNotice(''); setBusy(`switch:${plan.key}`);
     try {
       const updated = await changePlan(plan.key, cycle);
       setBilling(updated);
       setNotice(`Switching to ${plan.label} (${cycle}) at your next renewal on ${fmtDate(updated.current_period_end)}.`);
-    } catch (err: any) {
-      setError(err?.response?.data?.detail || 'Could not change your plan.');
+    } catch (err) {
+      setError(errText(err, 'Could not change your plan.'));
     } finally {
       setBusy(null);
     }
@@ -168,15 +180,15 @@ export default function Billing() {
     try {
       setBilling(await cancelSubscription());
       setNotice('Your subscription will not renew.');
-    } catch (err: any) {
-      setError(err?.response?.data?.detail || 'Could not cancel.');
+    } catch (err) {
+      setError(errText(err, 'Could not cancel.'));
     } finally {
       setBusy(null);
     }
   }
 
   if (!billing) {
-    return <Layout><h1>Plan &amp; billing</h1>{error ? <p className="error">{error}</p> : <p className="empty">Loading…</p>}</Layout>;
+    return <Layout><h1>Plan &amp; billing</h1>{error ? <p className="error">{error}</p> : <LoadingScreen messages={['Loading your plan…', 'Checking your billing…']} />}</Layout>;
   }
 
   const canChange = billing.status === 'active' && !billing.cancel_at_period_end;
@@ -310,7 +322,7 @@ export default function Billing() {
                   </button>
                 )}
                 <button className="btn-secondary btn-sm" onClick={() => handleChange(p)} disabled={busy !== null}>
-                  {busy === p.key && !canUpgradeNow ? 'Working…' : 'Switch at next renewal'}
+                  {busy === `switch:${p.key}` ? 'Switching…' : 'Switch at next renewal'}
                 </button>
               </div>
             );
@@ -370,7 +382,7 @@ export default function Billing() {
                     {i.description || `${i.plan_label} plan${i.billing_cycle ? ` (${i.billing_cycle})` : ''}`} · {inrPaise(i.total_paise)} incl. GST
                   </p>
                 </div>
-                <Link to={`/billing/invoice/${i.id}`}><button className="btn-secondary btn-sm">View / print</button></Link>
+                <button className="btn-secondary btn-sm" onClick={() => navigate(`/billing/invoice/${i.id}`)}>View / print</button>
               </div>
             ))
           )}

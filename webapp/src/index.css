@@ -558,3 +558,136 @@ body::after {
 /* Brand on light pages (login screens): nav text colour is white, so override. */
 .page .brand-word { color: var(--ink); display: inline; font-size: 26px; }
 .page .brand { margin-bottom: 4px; }
+
+/* ============================================================
+   WANDOR DASHBOARD SYSTEM (editorial light/dark)
+   Scoped to body.dash, which Layout.tsx sets, so the landing, role-select,
+   login and signup pages keep the original neo-constructivist look.
+   ============================================================ */
+body.dash {--paper: #f3efe5;
+  --surface: #fffdf7;
+  --paper-line: #ded7c8;
+  --ink: #171512;
+  --muted: #706b61;
+  --signal-red: #b92725;
+  --accent: #b92725;
+  --nav-bg: #171512;
+  --dash-shadow: 0 14px 36px rgba(42, 29, 20, .07);
+  --card-radius: 15px;}
+[data-theme="dark"] body.dash {--paper: #151311;
+  --surface: #211d1a;
+  --paper-line: #3b332d;
+  --ink: #f2e9dc;
+  --muted: #b4a99b;
+  --signal-red: #d34b43;
+  --accent: #d34b43;
+  --nav-bg: #0e0d0c;
+  --dash-shadow: 0 16px 40px rgba(0, 0, 0, .24);}
+body.dash {background-color: var(--paper);
+  background-image: radial-gradient(ellipse at 90% 0%, rgba(185,39,37,.075), transparent 34%),
+    linear-gradient(135deg, transparent 0 78%, rgba(185,39,37,.025) 78% 78.2%, transparent 78.2%);
+  background-attachment: fixed;
+  transition: background-color .2s, color .2s;}
+[data-theme="dark"] body.dash {background-image: radial-gradient(ellipse at 90% 0%, rgba(211,75,67,.12), transparent 34%),
+    linear-gradient(135deg, transparent 0 78%, rgba(211,75,67,.04) 78% 78.2%, transparent 78.2%);}
+body.dash .page {max-width: 1240px; padding: 34px 28px 48px;}
+body.dash .nav {height: 66px; padding: 0 max(22px, calc((100vw - 1240px)/2)); box-shadow: 0 5px 24px rgba(0,0,0,.12);}
+body.dash .brand-mark {border-radius: 9px; background: linear-gradient(135deg, #c52d2b 0 52%, #211c19 52%);}
+body.dash .brand-word {font-size: 21px; letter-spacing: .025em; text-transform: none;}
+body.dash .nav-links a, body.dash .nav-tab-disabled {text-transform: none; letter-spacing: .015em; font-size: 13px; font-family: var(--font-body); font-weight: 600;}
+body.dash .nav-links a.active {border-bottom-width: 2px;}
+body.dash .nav-logout {border-radius: 8px; text-transform: none; letter-spacing: 0; min-height: 36px; font-family: var(--font-body); font-size: 12px;}
+body.dash .nav button.btn-ghost, body.dash .nav .btn-ghost {min-height: 36px; padding: 5px 11px; border-radius: 8px; background: transparent; color: rgba(255,255,255,.8); border-color: rgba(255,255,255,.2); font-family: var(--font-body); text-transform: none; font-size: 12px;}
+body.dash .nav button.btn-ghost:hover {color: white; background: rgba(255,255,255,.08); transform: none; box-shadow: none;}
+body.dash .nav-settings {font-size: 16px;}
+body.dash h1 {border: 0; padding: 0; text-transform: none; font-family: Georgia, 'Times New Roman', serif; font-size: clamp(32px, 4vw, 48px); line-height: 1.04; font-weight: 700; letter-spacing: -.035em;}
+body.dash h2 {margin-top: 0; padding: 0; border: 0; text-transform: none; letter-spacing: -.02em; color: var(--ink); font: 700 22px/1.2 Georgia, 'Times New Roman', serif;}
+body.dash .card {border: 1px solid var(--paper-line); border-radius: var(--card-radius); background: var(--surface); padding: 18px; box-shadow: var(--dash-shadow); margin-bottom: 14px;}
+body.dash input, body.dash select, body.dash textarea {border-radius: 9px; padding: 11px 12px;}
+body.dash button, body.dash .btn {border-radius: 9px; text-transform: none; letter-spacing: 0; font-family: var(--font-body);}
+body.dash .btn-secondary, body.dash .btn-ghost {border-radius: 9px;}
+body.dash .dash-hero {position: relative; overflow: hidden; isolation: isolate; min-height: 205px;
+  display: flex; align-items: center; justify-content: space-between; gap: 20px;
+  padding: clamp(24px, 4vw, 44px); margin: 2px 0 20px;
+  border: 1px solid var(--paper-line); border-radius: 20px;
+  background: linear-gradient(112deg, var(--surface) 0%, var(--surface) 57%, rgba(185,39,37,.09) 100%);
+  box-shadow: var(--dash-shadow);}
+[data-theme="dark"] body.dash .dash-hero {background: linear-gradient(112deg, #211d1a 0%, #211d1a 55%, #39201e 100%);}
+body.dash .dash-hero::before {content: ''; position: absolute; z-index: -1; width: 310px; height: 310px; border: 1px solid rgba(185,39,37,.22); border-radius: 50%; right: 8%; top: -175px; box-shadow: 0 0 0 28px rgba(185,39,37,.035), 0 0 0 58px rgba(185,39,37,.025);}
+body.dash .dash-hero::after {content: ''; position: absolute; z-index: -1; width: 180px; height: 180px; background: rgba(185,39,37,.075); border-radius: 50%; right: 15%; bottom: -130px;}
+body.dash .dash-hero h1 {margin: 8px 0 9px; max-width: 760px;}
+body.dash .dash-hero p {font-size: 15px; margin: 0; max-width: 560px;}
+body.dash .eyebrow {display: block; color: var(--signal-red); font: 600 10px/1.4 var(--font-mono); letter-spacing: .14em; text-transform: uppercase;}
+body.dash .hero-meta {display: inline-flex; margin-top: 15px; padding: 6px 10px; border: 1px solid var(--paper-line); border-radius: 30px; color: var(--muted); font-size: 11px;}
+body.dash .hero-orbit {width: 88px; height: 88px; flex: 0 0 auto; border: 1px solid rgba(185,39,37,.45); border-radius: 50%; box-shadow: 0 0 0 12px rgba(185,39,37,.055), 0 0 0 28px rgba(185,39,37,.035); margin-right: 5%;}
+body.dash .dash-stat-grid {display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 13px; margin: 0 0 30px;}
+body.dash .dash-stat {min-width: 0; padding: 17px 18px; border: 1px solid var(--paper-line); border-radius: 14px; background: var(--surface); box-shadow: var(--dash-shadow);}
+body.dash .dash-stat span {display: block; color: var(--muted); font-size: 12px;}
+body.dash .dash-stat strong {display: block; margin: 6px 0 3px; color: var(--ink); font: 700 29px/1.1 Georgia, 'Times New Roman', serif;}
+body.dash .dash-stat strong.stat-word {font: 700 21px/1.3 var(--font-body); text-transform: capitalize;}
+body.dash .dash-stat small {color: var(--muted); font-size: 11px;}
+body.dash .section-heading {display: flex; align-items: end; justify-content: space-between; margin: 26px 0 13px;}
+body.dash .section-heading h2 {margin: 4px 0 0;}
+body.dash .section-heading .eyebrow {font-size: 9px;}
+body.dash .class-session-card {align-items: center; gap: 16px;}
+body.dash .badge {border-radius: 30px; padding: 5px 9px;}
+body.dash .bottom-tab-bar {border-top: 1px solid rgba(255,255,255,.12);}
+body.dash .bottom-tab {text-transform: none; letter-spacing: 0; font-family: var(--font-body); font-size: 10px;}
+@media (max-width: 760px) {
+body.dash .page {padding: 20px 16px calc(82px + env(safe-area-inset-bottom, 0px));}
+body.dash .nav {height: 58px; padding: 0 15px;}
+body.dash .brand-mark {width: 31px; height: 31px; font-size: 21px;}
+body.dash .nav .btn-ghost {min-width: 38px; padding: 5px 8px; font-size: 0;}
+body.dash .nav .btn-ghost::before {content: '◐'; font-size: 17px;}
+body.dash .nav-logout {padding: 5px 9px;}
+body.dash .nav-settings {display: none;}
+body.dash .dash-hero {min-height: 180px; padding: 23px 20px; border-radius: 16px; margin-bottom: 14px;}
+body.dash .dash-hero h1 {font-size: clamp(30px, 8vw, 39px);}
+body.dash .dash-hero p {font-size: 13px; max-width: 270px;}
+body.dash .hero-orbit {width: 42px; height: 42px; margin-right: 8px; box-shadow: 0 0 0 8px rgba(185,39,37,.055), 0 0 0 18px rgba(185,39,37,.035);}
+body.dash .dash-stat-grid {grid-template-columns: repeat(2, minmax(0,1fr)); gap: 9px; margin-bottom: 24px;}
+body.dash .dash-stat {padding: 13px 14px; border-radius: 12px;}
+body.dash .dash-stat strong {font-size: 25px;}
+body.dash .section-heading {margin-top: 23px;}
+body.dash .section-heading h2 {font-size: 20px;}
+body.dash .card {padding: 14px; border-radius: 12px;}
+body.dash .class-session-card {align-items: flex-start; flex-direction: column;}
+body.dash .class-session-card .hstack {width: 100%; justify-content: space-between;}
+body.dash h1 {font-size: 32px;}
+}
+@media (max-width: 380px) {
+body.dash .page {padding-left: 12px; padding-right: 12px;}
+body.dash .dash-hero {padding: 20px 16px;}
+body.dash .hero-orbit {display: none;}
+body.dash .dash-stat {padding: 12px;}
+body.dash .dash-stat strong {font-size: 23px;}
+}
+body.dash .app-shell {min-height: 100vh;}
+body.dash .desktop-sidebar {position: fixed; inset: 0 auto 0 0; z-index: 210; width: 238px; display: flex; flex-direction: column; padding: 25px 17px 18px; color: #f2e9dc; background: #171512; border-right: 1px solid rgba(255,255,255,.08);}
+body.dash .desktop-sidebar .brand {padding: 0 8px 28px;}
+body.dash .desktop-sidebar .brand-word {color: #f2e9dc;}
+body.dash .sidebar-caption {padding: 0 10px 10px; color: #8e857b; font: 600 9px var(--font-mono); letter-spacing: .15em;}
+body.dash .sidebar-links {display: flex; flex-direction: column; gap: 5px;}
+body.dash .sidebar-link {display: flex; align-items: center; gap: 11px; min-height: 42px; padding: 0 11px; border-radius: 9px; color: #c7bdb0; font-size: 13px; font-weight: 500; text-decoration: none;}
+body.dash .sidebar-link:hover {color: #fff; background: rgba(255,255,255,.06); text-decoration: none;}
+body.dash .sidebar-link.active {color: #fff; background: linear-gradient(100deg, #92231f, #641b19);}
+body.dash .sidebar-link.disabled {opacity: .35; cursor: not-allowed;}
+body.dash .sidebar-link-dot {width: 7px; height: 7px; border: 1px solid currentColor; border-radius: 2px;}
+body.dash .sidebar-bottom {display: flex; flex-direction: column; gap: 8px; margin-top: auto;}
+body.dash .sidebar-help {display: flex; flex-direction: column; gap: 3px; padding: 13px 12px; margin-bottom: 8px; border: 1px solid rgba(255,255,255,.1); border-radius: 10px; background: rgba(255,255,255,.035);}
+body.dash .sidebar-help strong {color: #f2e9dc; font-size: 12px;}
+body.dash .sidebar-help span {color: #9c9287; font-size: 10px;}
+body.dash .sidebar-bottom .btn-ghost {justify-content: flex-start; text-align: left; min-height: 36px; padding: 7px 11px; color: #c7bdb0; background: transparent; border-color: rgba(255,255,255,.15); font-size: 12px;}
+body.dash .sidebar-logout {min-height: 36px; padding: 7px 11px; text-align: left; border: 0; border-radius: 8px; background: transparent; color: #c7bdb0; font: 500 12px var(--font-body);}
+body.dash .sidebar-logout:hover {background: rgba(255,255,255,.06); box-shadow: none; transform: none;}
+body.dash .sidebar-tagline {padding: 14px 10px 0; color: #a94a43; font: italic 17px Georgia,serif;}
+body.dash .app-main {min-height: 100vh; margin-left: 238px;}
+body.dash .mobile-topbar {display: none;}
+@media (max-width: 760px) {
+body.dash .desktop-sidebar {display: none;}
+body.dash .app-main {margin-left: 0;}
+body.dash .mobile-topbar {display: flex; position: sticky; top: 0;}
+body.dash .mobile-spacer {flex: 1;}
+}
+
+body.dash .hero-meta {text-transform: capitalize}

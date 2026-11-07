@@ -374,6 +374,9 @@ def start_upgrade(payload: UpgradeRequest, db: Session = Depends(get_db),
     _require_manager(actor, "upgrade the plan")
     sub = subs.get_subscription(db, actor.owner)
     q = upgrades.quote(sub, payload.plan)
+    if payload.expected_total_paise is not None and payload.expected_total_paise != q["total_paise"]:
+        # Checked BEFORE the order exists: nothing is created and nobody is charged.
+        raise HTTPException(status_code=409, detail="The price changed since you viewed it. Please review the new price and confirm again.")
 
     notes = {"kind": "plan_upgrade", "from_plan": q["from_plan"], "to_plan": q["to_plan"], "cycle": q["cycle"]}
     if actor.owner.institute_id:

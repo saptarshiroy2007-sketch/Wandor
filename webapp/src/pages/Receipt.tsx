@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
+import LoadingScreen from '../components/LoadingScreen';
 import { useNavigate, useParams } from 'react-router-dom';
 import { getReceipt, Receipt as ReceiptData } from '../api/client';
+import { parseUtc, inrRupeesFixed } from '../lib/money';
 
-const inr = (n: number) => `₹${n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const inr = inrRupeesFixed;
 
 /** Printable receipt for one payment. Works for a teacher, student or parent - the API
  *  only returns it if it belongs to them. Deliberately outside the app Layout so
@@ -31,7 +33,7 @@ export default function Receipt() {
         {r && <button className="btn-sm" onClick={() => window.print()}>Print / save as PDF</button>}
       </div>
       {error && <p className="error">{error}</p>}
-      {!r && !error && <p className="empty">Loading…</p>}
+      {!r && !error && <LoadingScreen messages={['Fetching your receipt…', 'Getting things ready…']} />}
       {r && (
         <div className="card">
           <h1 style={{ marginTop: 0 }}>Payment receipt</h1>
@@ -39,7 +41,7 @@ export default function Receipt() {
           {row('Received by', r.issued_by || '—')}
           {row('Student', r.issued_to)}
           {row('For', r.fee_description || 'Fee payment')}
-          {row('Date', r.paid_at ? new Date(r.paid_at).toLocaleString() : '—')}
+          {row('Date', r.paid_at ? parseUtc(r.paid_at).toLocaleString() : '—')}
           {row('Method', r.mode === 'online' ? 'Online (Razorpay)' : 'Recorded by teacher (cash / UPI / other)')}
           {r.razorpay_payment_id && row('Payment ID', r.razorpay_payment_id)}
           <hr />

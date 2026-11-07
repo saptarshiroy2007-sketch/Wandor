@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import Layout from '../components/Layout';
-import { getRole, isDarkTheme, setTheme, getMyProfile, changePassword, joinInstitute, MyProfile as MyProfileData } from '../api/client';
+import { getRole, getTeacherMode, isDarkTheme, setTheme, getMyProfile, changePassword, joinInstitute, MyProfile as MyProfileData } from '../api/client';
+import { errText } from '../lib/errors';
 
 export default function Settings() {
   const role = getRole();
@@ -39,8 +40,8 @@ export default function Settings() {
       const updated = await joinInstitute(instPhone, instPassword);
       setProfile((p) => (p ? { ...p, institute_id: updated.institute_id } : p));
       setInstPhone(''); setInstPassword('');
-    } catch (err: any) {
-      setJoinError(err?.response?.data?.detail || 'Could not join that institute. Check the phone number and password.');
+    } catch (err) {
+      setJoinError(errText(err, 'Could not join that institute. Check the phone number and password.'));
     } finally {
       setJoinLoading(false);
     }
@@ -65,8 +66,8 @@ export default function Settings() {
       await changePassword(oldPw, newPw);
       setPwOk(true);
       setOldPw(''); setNewPw(''); setConfirmPw('');
-    } catch (err: any) {
-      setPwError(err?.response?.data?.detail || 'Could not change password. Check your current password.');
+    } catch (err) {
+      setPwError(errText(err, 'Could not change password. Check your current password.'));
     } finally {
       setPwLoading(false);
     }
@@ -115,8 +116,8 @@ export default function Settings() {
         {role === 'parent' && <p className="empty">Your details are linked to your child&apos;s student record.</p>}
       </div>
 
-      {/* 2a. Plan & billing — teachers (independent: their own plan; institute member: read-only) and institute admins */}
-      {(role === 'teacher' || role === 'institute_admin') && (
+      {/* 2a. Plan & billing — teachers (independent: their own plan; roles plan: institute teachers don't see this) and institute admins */}
+      {(role === 'institute_admin' || (role === 'teacher' && !getTeacherMode().institute)) && (
         <>
           <h2>Plan &amp; billing</h2>
           <div className="card row">

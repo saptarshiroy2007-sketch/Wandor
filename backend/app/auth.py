@@ -73,6 +73,14 @@ def get_current_teacher(token: str = Depends(oauth2_scheme), db: Session = Depen
     return teacher
 
 
+def get_current_freelance_teacher(teacher: Teacher = Depends(get_current_teacher)) -> Teacher:
+    """Money endpoints (student fees, payouts, receipts): freelancers only. A teacher who
+    belongs to an institute never sees or touches fees - that is the institute admin's job."""
+    if teacher.institute_id is not None:
+        raise HTTPException(status_code=403, detail="Fees are managed by your institute's admin")
+    return teacher
+
+
 def get_current_student(token: str = Depends(student_oauth2_scheme), db: Session = Depends(get_db)) -> Student:
     creds_exception = HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
     payload = _decode(token)
@@ -119,6 +127,23 @@ def get_current_institute_admin(token: str = Depends(institute_oauth2_scheme), d
     return institute
 
 
+def get_inbox_actor(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> tuple[str, str]:
+    """(role, account id) for the in-app notification endpoints, which every login role uses
+    (teacher, student, parent, institute admin). Runs the SAME checks as that role's own
+    get_current_* dependency (existence, locked account), so a notification call can never succeed
+    where the dashboard itself would be refused. 'student' and 'parent' both resolve to the student's id."""
+    role = _decode(token).get("role")
+    if role == "teacher":
+        return role, get_current_teacher(token, db).id
+    if role == "student":
+        return role, get_current_student(token, db).id
+    if role == "parent":
+        return role, get_current_parent(token, db).id
+    if role == "institute_admin":
+        return role, get_current_institute_admin(token, db).id
+    raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
+
+
 def get_current_platform_admin(token: str = Depends(admin_oauth2_scheme), db: Session = Depends(get_db)) -> PlatformAdmin:
     """Platform operator only. No lock/ban checks - admins have no subscription."""
     creds_exception = HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
@@ -163,5 +188,8 @@ def get_billing_actor(token: str = Depends(oauth2_scheme), db: Session = Depends
         independent = teacher.institute_id is None
         # R2: only someone who can pay may reach Billing under a payment-ban
         assert_not_locked(db, owner_for_teacher(teacher), billing=independent, payer=independent)
+        if not independent:
+            # Roles plan: institute teachers never see billing (plan, invoices, seats).
+            raise HTTPException(status_code=403, detail="Billing is managed by your institute's admin")
         return BillingActor(owner_for_teacher(teacher), independent, teacher.name, teacher.phone)
     raise creds_exception

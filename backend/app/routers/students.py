@@ -5,17 +5,19 @@ from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
 from sqlalchemy.orm import Session
 
 from ..database import get_db
-from ..models import Student, Teacher, TeacherBatchAssignment, Batch
+from ..models import Student, Teacher, Batch, TestAttempt, Test
 from ..schemas import (
     StudentCreate, StudentOut, SetStudentPassword, SetParentPin, StudentBulkImportResult,
-    StudentProfileUpdate, _profile_completion_pct,
+    StudentProfileUpdate, StudentUpdate, _profile_completion_pct, TestAttemptOut,
 )
 from ..auth import get_current_teacher, get_current_student, hash_password
 from ..batch_utils import normalize_batch
-from ..scoping import owner_scope
+from ..scoping import teacher_scope, parent_request_scope, forbid_institute_teacher, owner_scope, is_institute_teacher
 from ..services import subscriptions as subs
+from ..services import lockout
+from .communications import announcements_for_student
 from ..services.cleanup import delete_student as _delete_student
-from ..schemas import normalize_phone
+from ..schemas import normalize_phone, AnnouncementOut
 
 router = APIRouter(prefix="/students", tags=["students"])
 
@@ -36,32 +38,9 @@ def _validate_batch_ownership(teacher: Teacher, batch_id: str | None, db: Sessio
     catch on write (this is a write, not a read)."""
     if batch_id is None:
         return
-    batch = db.query(Batch).filter(Batch.id == batch_id, owner_scope(Batch, teacher)).first()
+    batch = db.query(Batch).filter(Batch.id == batch_id, teacher_scope(db, Batch, teacher)).first()
     if not batch:
         raise HTTPException(status_code=404, detail="Batch not found")
-
-
-def _assert_can_add_to_batch(teacher: Teacher, batch_id: str | None, db: Session) -> None:
-    """Independent teachers (Teacher.institute_id is None) and institute owners can add
-    students to any batch freely. A non-owner teacher who belongs to an institute can
-    only add students to a batch their institute admin has explicitly assigned them to
-    (see PUT /institute/teachers/{id}/batches)."""
-    if teacher.institute_id is None or teacher.is_owner:
-        return
-    if not batch_id:
-        raise HTTPException(
-            status_code=403,
-            detail="You must specify a batch, and it must be one your institute has assigned you to",
-        )
-    assigned = db.query(TeacherBatchAssignment).filter(
-        TeacherBatchAssignment.teacher_id == teacher.id,
-        TeacherBatchAssignment.batch_id == batch_id,
-    ).first()
-    # A batch the teacher created themselves is theirs to fill - without this, a teacher could
-    # make a batch and then be told they aren't allowed to put anyone in it.
-    created_it = db.query(Batch.id).filter(Batch.id == batch_id, Batch.teacher_id == teacher.id).first()
-    if not assigned and not created_it:
-        raise HTTPException(status_code=403, detail="You're not assigned to this batch")
 
 
 def _get_or_create_batch_by_name(db: Session, teacher: Teacher, raw_name: str | None) -> str | None:
@@ -74,7 +53,7 @@ def _get_or_create_batch_by_name(db: Session, teacher: Teacher, raw_name: str | 
     name = normalize_batch(raw_name)
     if not name:
         return None
-    existing = db.query(Batch).filter(owner_scope(Batch, teacher), Batch.name.ilike(name)).first()
+    existing = db.query(Batch).filter(teacher_scope(db, Batch, teacher), Batch.name.ilike(name)).first()
     if existing:
         return existing.id
     batch = Batch(institute_id=teacher.institute_id, teacher_id=teacher.id, name=name)
@@ -89,11 +68,11 @@ def create_student(
     db: Session = Depends(get_db),
     teacher: Teacher = Depends(get_current_teacher),
 ):
+    forbid_institute_teacher(teacher, "Adding students")  # roles plan: institute admin owns the roster
     _validate_batch_ownership(teacher, payload.batch_id, db)
-    _assert_can_add_to_batch(teacher, payload.batch_id, db)
 
     existing = db.query(Student).filter(
-        owner_scope(Student, teacher), Student.phone == payload.phone
+        teacher_scope(db, Student, teacher), Student.phone == payload.phone
     ).first()
     if existing:
         raise HTTPException(status_code=400, detail="A student with this phone number already exists in your roster")
@@ -121,7 +100,7 @@ def list_students(
     db: Session = Depends(get_db),
     teacher: Teacher = Depends(get_current_teacher),
 ):
-    q = db.query(Student).filter(owner_scope(Student, teacher))
+    q = db.query(Student).filter(teacher_scope(db, Student, teacher))
     if batch_id:
         q = q.filter(Student.batch_id == batch_id)
     return [_to_out(s) for s in q.all()]
@@ -166,11 +145,94 @@ def get_student(
     teacher: Teacher = Depends(get_current_teacher),
 ):
     student = db.query(Student).filter(
-        Student.id == student_id, owner_scope(Student, teacher)
+        Student.id == student_id, teacher_scope(db, Student, teacher)
     ).first()
     if not student:
         raise HTTPException(status_code=404, detail="Student not found")
     return _to_out(student)
+
+
+@router.patch("/{student_id}", response_model=StudentOut)
+def update_student(
+    student_id: str,
+    payload: StudentUpdate,
+    db: Session = Depends(get_db),
+    teacher: Teacher = Depends(get_current_teacher),
+):
+    """Teacher edit of a student. Only fields that are SENT change; null clears parent_phone /
+    batch_id. A freelancer may change name, phone, parent_phone and batch. An institute teacher
+    may fix name and parent_phone for students in their assigned batches; the student's phone
+    (their login) and batch (structure) stay with the institute admin -> 403."""
+    student = db.query(Student).filter(
+        Student.id == student_id, teacher_scope(db, Student, teacher)
+    ).first()
+    if not student:
+        raise HTTPException(status_code=404, detail="Student not found")  # out-of-scope = 404, no leak
+
+    sent = payload.model_fields_set
+    if is_institute_teacher(teacher) and sent & {"phone", "batch_id"}:
+        raise HTTPException(status_code=403,
+                            detail="A student's phone and batch are managed by your institute's admin")
+    if "name" in sent:
+        if payload.name is None:
+            raise HTTPException(status_code=422, detail="Name can't be empty")
+        student.name = payload.name
+    if "phone" in sent:
+        if payload.phone is None:
+            raise HTTPException(status_code=422, detail="Phone can't be empty")
+        clash = db.query(Student.id).filter(
+            owner_scope(Student, teacher), Student.phone == payload.phone, Student.id != student.id).first()
+        if clash:
+            raise HTTPException(status_code=400, detail="A student with this phone number already exists in your roster")
+        student.phone = payload.phone
+    if "parent_phone" in sent:
+        student.parent_phone = payload.parent_phone  # None clears it
+    if "batch_id" in sent:
+        _validate_batch_ownership(teacher, payload.batch_id, db)
+        student.batch_id = payload.batch_id or None
+    db.commit()
+    db.refresh(student)
+    return _to_out(student)
+
+
+@router.get("/{student_id}/tests", response_model=List[TestAttemptOut])
+def student_test_results(
+    student_id: str,
+    db: Session = Depends(get_db),
+    teacher: Teacher = Depends(get_current_teacher),
+):
+    """A teacher's view of one student's submitted tests (powers the student detail panel).
+    Same scoping as every other student route: another institute's / another teacher's student is a 404."""
+    student = db.query(Student).filter(
+        Student.id == student_id, teacher_scope(db, Student, teacher)
+    ).first()
+    if not student:
+        raise HTTPException(status_code=404, detail="Student not found")
+    rows = (
+        db.query(TestAttempt, Test.title)
+        .join(Test, Test.id == TestAttempt.test_id)
+        .filter(TestAttempt.student_id == student.id, TestAttempt.submitted_at.isnot(None))
+        .order_by(TestAttempt.submitted_at.desc())
+        .all()
+    )
+    return [
+        TestAttemptOut(
+            id=a.id, test_id=a.test_id, test_title=title, started_at=a.started_at,
+            submitted_at=a.submitted_at, score=a.score, max_score=a.max_score, graded_at=a.graded_at,
+            is_flagged=bool(a.is_flagged), flag_count=a.flag_count or 0,
+        )
+        for a, title in rows
+    ]
+
+
+@router.get("/me/announcements", response_model=List[AnnouncementOut])
+def my_announcements(
+    db: Session = Depends(get_db),
+    student: Student = Depends(get_current_student),
+):
+    """Notices from the student's teacher/institute: ones for everyone plus ones for their batch
+    (the same list their parent sees)."""
+    return announcements_for_student(db, student)
 
 
 @router.post("/{student_id}/set-password")
@@ -183,12 +245,13 @@ def set_student_password(
     """Lets a teacher reset a student's login PIN, or activate login for a student
     who was added before this feature existed (hashed_password was null)."""
     student = db.query(Student).filter(
-        Student.id == student_id, owner_scope(Student, teacher)
+        Student.id == student_id, teacher_scope(db, Student, teacher)
     ).first()
     if not student:
         raise HTTPException(status_code=404, detail="Student not found")
 
     student.hashed_password = hash_password(payload.password)
+    lockout.clear_student(db, student.phone)  # a reset also lifts any wrong-guess lock
     db.commit()
     return {"status": "password updated"}
 
@@ -204,12 +267,13 @@ def set_parent_pin(
     Separate PIN from the student's own login, on purpose - parents and kids shouldn't
     share a credential, and a kid changing their PIN shouldn't lock a parent out."""
     student = db.query(Student).filter(
-        Student.id == student_id, owner_scope(Student, teacher)
+        Student.id == student_id, teacher_scope(db, Student, teacher)
     ).first()
     if not student:
         raise HTTPException(status_code=404, detail="Student not found")
 
     student.parent_pin_hash = hash_password(payload.pin)
+    lockout.clear_student(db, student.phone)  # a reset also lifts any wrong-guess lock
     db.commit()
     return {"status": "parent pin updated"}
 
@@ -225,6 +289,7 @@ async def bulk_import_students(
     defaults to last 4 digits of phone if blank). Dedupes against existing students
     in this institute AND within the same file (by phone). Never partially fails -
     bad rows are skipped and reported, good rows still get created."""
+    forbid_institute_teacher(teacher, "Importing students")
     if file.content_type not in ("text/csv", "application/vnd.ms-excel", "application/octet-stream", "text/plain"):
         raise HTTPException(status_code=400, detail=f"Expected a CSV file, got {file.content_type}")
 
@@ -243,7 +308,7 @@ async def bulk_import_students(
         raise HTTPException(status_code=400, detail=f"CSV missing required column(s): {', '.join(missing_cols)}")
 
     existing_phones = {
-        p for (p,) in db.query(Student.phone).filter(owner_scope(Student, teacher)).all()
+        p for (p,) in db.query(Student.phone).filter(teacher_scope(db, Student, teacher)).all()
     }
     seen_in_file = set()
     # Plan cap: rows past the remaining room are skipped and reported like any other
@@ -326,8 +391,9 @@ def delete_student(
     db: Session = Depends(get_db),
     teacher: Teacher = Depends(get_current_teacher),
 ):
+    forbid_institute_teacher(teacher, "Removing students")
     student = db.query(Student).filter(
-        Student.id == student_id, owner_scope(Student, teacher)
+        Student.id == student_id, teacher_scope(db, Student, teacher)
     ).first()
     if not student:
         raise HTTPException(status_code=404, detail="Student not found")

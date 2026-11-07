@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { requestPasswordReset, confirmPasswordReset, ResetRole } from '../api/client';
+import { errText } from '../lib/errors';
 
 const ROLE_LABEL: Record<ResetRole, string> = {
   teacher: 'Teacher',
@@ -42,8 +43,9 @@ export default function ForgotPassword() {
       const res = await requestPasswordReset(role, phone);
       setInfo(res.message);
       setStep('code');
-    } catch {
-      setError('Something went wrong sending the code. Try again in a moment.');
+    } catch (err) {
+      // The server's own text (e.g. "We can only send codes to Indian mobile numbers", or the rate-limit wait).
+      setError(errText(err, 'Something went wrong sending the code. Try again in a moment.'));
     } finally {
       setLoading(false);
     }
@@ -64,8 +66,8 @@ export default function ForgotPassword() {
     try {
       await confirmPasswordReset(role, phone, code, newPassword);
       navigate(ROLE_HOME[role]);
-    } catch (err: any) {
-      setError(err?.response?.data?.detail || 'Incorrect or expired code');
+    } catch (err) {
+      setError(errText(err, 'Incorrect or expired code'));
     } finally {
       setLoading(false);
     }

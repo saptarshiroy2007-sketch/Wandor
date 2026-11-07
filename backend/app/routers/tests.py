@@ -11,13 +11,16 @@ from ..schemas import (
 )
 from ..auth import get_current_teacher, get_current_student
 from ..services.notify import notify
+from ..services.cleanup import delete_test as _delete_test
+from ..services import inapp
+from ..services.storage import signed_url
 from ..services.access import assert_full_access
 from ..services.subscriptions import owner_for_teacher, owner_for_student
 from ..database import settings
 from ..timeutil import utcnow
 from datetime import timedelta
 from sqlalchemy import or_
-from ..scoping import owner_scope, student_test_scope
+from ..scoping import teacher_scope, student_test_scope, forbid_institute_teacher
 from ..models import Teacher, NotificationLog
 
 router = APIRouter(prefix="/tests", tags=["tests"])
@@ -37,8 +40,11 @@ def _validate_batch_ownership(teacher: Teacher, batch_id: str | None, db: Sessio
     this teacher's scope, or a teacher could restrict a test to some other
     institute's/teacher's batch just by guessing an id."""
     if batch_id is None:
+        if teacher.institute_id is not None:
+            # roles plan: a batch-less test would be visible to no institute teacher
+            raise HTTPException(status_code=403, detail="Pick one of your assigned batches for this test")
         return
-    batch = db.query(Batch).filter(Batch.id == batch_id, owner_scope(Batch, teacher)).first()
+    batch = db.query(Batch).filter(Batch.id == batch_id, teacher_scope(db, Batch, teacher)).first()
     if not batch:
         raise HTTPException(status_code=404, detail="Batch not found")
 
@@ -47,7 +53,7 @@ def _validate_batch_ownership(teacher: Teacher, batch_id: str | None, db: Sessio
 @router.get("", response_model=List[TestOut])
 def list_tests(db: Session = Depends(get_db), teacher: Teacher = Depends(get_current_teacher)):
     """Teacher-facing - every test created for their institute, newest first."""
-    tests = db.query(Test).filter(owner_scope(Test, teacher)).order_by(Test.id.desc()).all()
+    tests = db.query(Test).filter(teacher_scope(db, Test, teacher)).order_by(Test.id.desc()).all()
     return [_to_out(t) for t in tests]
 
 
@@ -90,6 +96,20 @@ WEAK_QUESTION_THRESHOLD_PCT = 50.0  # a question <50% of students get right is f
 
 
 # ---------- Teacher: analytics ----------
+@router.delete("/{test_id}")
+def delete_test(test_id: str, force: bool = False, db: Session = Depends(get_db),
+                teacher: Teacher = Depends(get_current_teacher)):
+    """Same scope as every other test route (teacher_scope): another teacher's / another
+    institute's test, or one in a batch this institute teacher doesn't teach, is a 404. A test
+    that students have already attempted needs `?force=true` (409 otherwise, with the count)."""
+    test = db.query(Test).filter(Test.id == test_id, teacher_scope(db, Test, teacher)).first()
+    if not test:
+        raise HTTPException(status_code=404, detail="Test not found")
+    removed = _delete_test(db, test, force=force)
+    db.commit()
+    return {"status": "deleted", "attempts_deleted": removed}
+
+
 @router.get("/{test_id}/analytics", response_model=TestAnalytics)
 def test_analytics(test_id: str, db: Session = Depends(get_db), teacher: Teacher = Depends(get_current_teacher)):
     """Per-question correct-rate breakdown across every SUBMITTED attempt for this test,
@@ -98,7 +118,7 @@ def test_analytics(test_id: str, db: Session = Depends(get_db), teacher: Teacher
     questions/attempts for those rather than erroring, since a teacher checking
     analytics on the wrong test type shouldn't hit a 500."""
     assert_full_access(db, owner_for_teacher(teacher), 'Analytics')
-    test = db.query(Test).filter(Test.id == test_id, owner_scope(Test, teacher)).first()
+    test = db.query(Test).filter(Test.id == test_id, teacher_scope(db, Test, teacher)).first()
     if not test:
         raise HTTPException(status_code=404, detail="Test not found")
 
@@ -238,7 +258,7 @@ def _attempt_payload(db: Session, test: Test, attempt: TestAttempt) -> dict:
         payload = [{"id": q.id, "text": q.text, "option_a": q.option_a, "option_b": q.option_b,
                     "option_c": q.option_c, "option_d": q.option_d} for q in questions]  # no correct_option leaked
         return {**base, "type": "mcq", "questions": payload}
-    return {**base, "type": "document", "document_url": test.document_url}
+    return {**base, "type": "document", "document_url": signed_url(test.document_url)}  # expiring link, see services/storage.py
 
 
 @router.post("/{test_id}/start")
@@ -297,6 +317,7 @@ def _notify_result(institute_id: str, student_id: str, test_title: str, score: f
             return
         pct = round((score / total) * 100, 1) if total else 0.0
         msg = f"Test result: {student.name} scored {score}/{total} ({pct}%) on \"{test_title}\"."
+        inapp.test_result(db, student, f"Test result: {test_title}", f"{student.name} scored {score}/{total} ({pct}%)")
         channel = notify(student.phone, msg, "test_result")
         db.add(NotificationLog(institute_id=institute_id, recipient_phone=student.phone,
                                 channel=channel, message=msg, status=channel))
@@ -385,7 +406,7 @@ def list_ungraded_attempts(test_id: str, db: Session = Depends(get_db),
     """Submitted document_locked attempts still awaiting a grade, for this teacher's
     institute. This is the worklist a teacher needs to actually find what to mark -
     without it, 'publish a grade' has nothing to publish FROM."""
-    test = db.query(Test).filter(Test.id == test_id, owner_scope(Test, teacher)).first()
+    test = db.query(Test).filter(Test.id == test_id, teacher_scope(db, Test, teacher)).first()
     if not test:
         raise HTTPException(status_code=404, detail="Test not found")
     if test.test_type != TestType.document_locked:
@@ -417,7 +438,7 @@ def grade_attempt(attempt_id: str, payload: TestGradeSubmit, background_tasks: B
     document_locked attempts go through here; mcq_auto is auto-graded and can't be
     re-graded through this endpoint."""
     attempt = db.query(TestAttempt).join(Test, Test.id == TestAttempt.test_id).filter(
-        TestAttempt.id == attempt_id, owner_scope(Test, teacher),
+        TestAttempt.id == attempt_id, teacher_scope(db, Test, teacher),
     ).first()
     if not attempt:
         raise HTTPException(status_code=404, detail="Attempt not found")

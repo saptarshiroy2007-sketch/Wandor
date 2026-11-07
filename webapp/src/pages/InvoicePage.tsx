@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import LoadingScreen from '../components/LoadingScreen';
 import { useNavigate, useParams } from 'react-router-dom';
 import { getInvoice, getSeller, Invoice, Seller } from '../api/client';
 import { inrPaise, fmtDate } from '../lib/money';
@@ -31,7 +32,7 @@ export default function InvoicePage() {
         {inv && <button className="btn-sm" onClick={() => window.print()}>Print / save as PDF</button>}
       </div>
       {error && <p className="error">{error}</p>}
-      {!inv && !error && <p className="empty">Loading…</p>}
+      {!inv && !error && <LoadingScreen messages={['Fetching your invoice…', 'Getting things ready…']} />}
       {inv && (
         <div className="card">
           <h1 style={{ marginTop: 0 }}>Tax invoice</h1>

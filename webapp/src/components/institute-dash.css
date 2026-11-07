@@ -1,0 +1,103 @@
+/* Institute dashboard home. Reuses the teacher-dashboard (td-*) tokens and panels; only the pieces unique to it live here. */
+.id-main { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(260px, .95fr); gap: 16px; }
+.id-sub { color: var(--td-muted); font-size: 11px; }
+.id-chart { width: 100%; height: auto; display: block; overflow: visible; }
+.id-chart text { fill: var(--td-muted); font-size: 10px; }
+.id-grid { stroke: var(--td-line); stroke-width: 1; fill: none; }
+.id-line { fill: none; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.id-line.a { stroke: var(--td-red); }
+.id-line.b { stroke: var(--td-ink); }
+.id-dot { stroke-width: 2; fill: var(--td-card); }
+.id-dot.a { stroke: var(--td-red); }
+.id-dot.b { stroke: var(--td-ink); }
+.td-legend i.dark { background: var(--td-ink); }
+.id-note { color: var(--td-muted); font-size: 11px; margin: 26px 0 0; }
+.id-metrics .td-metric > div:last-child { min-width: 0; }
+.id-metrics .td-metric-label { white-space: normal; }
+.id-metrics .td-metric-sub { display: block; margin: 3px 0 0; white-space: normal; }
+@media (max-width: 900px) { .id-main { grid-template-columns: 1fr; gap: 11px; } }
+
+/* Institute oversight page (teacher activity + parent inbox) */
+.io-panel { margin-bottom: 16px; }
+.io-windows { display: flex; gap: 6px; flex-wrap: wrap; }
+.io-scroll { overflow-x: auto; }
+.io-table { width: 100%; min-width: 760px; }
+.io-table small { color: var(--td-muted); }
+.io-warn { color: var(--td-red); font-weight: 600; }
+.io-banner { background: var(--td-card); border: 1px solid var(--td-red); border-radius: 10px; padding: 8px 12px; margin: 0 0 10px; font-size: 13px; }
+.io-to { display: block; margin: 2px 0 4px; color: var(--td-muted); }
+.io-pager { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; font-size: 13px; flex-wrap: wrap; }
+
+/* Institute classes + tests page (gap audit B5) */
+.ic-filters { display: flex; flex-wrap: wrap; gap: 10px 12px; margin: 0 0 8px; }
+.ic-filters label, .ic-form label { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: var(--td-muted); min-width: 0; }
+.ic-filters input, .ic-filters select, .ic-form input { font-size: 13px; min-height: 36px; max-width: 100%; }
+.ic-hint { margin: 0 0 10px; }
+.ic-table { min-width: 860px; }
+.ic-table td { vertical-align: top; }
+.ic-actions { white-space: nowrap; text-align: right; }
+.ic-actions .btn-sm { margin-left: 4px; }
+.ic-dim { color: var(--td-muted); }
+.ic-ok { color: var(--td-green); }
+.ic-att { font-size: 12px; line-height: 1.5; }
+.ic-cancelled td:not(.ic-actions) { opacity: .62; }
+.ic-cancelled td:nth-child(2) strong { text-decoration: line-through; }
+.ic-chip-scheduled { background: var(--td-card-2); color: var(--td-ink); }
+.ic-chip-completed { background: var(--td-green-soft); color: var(--td-green); }
+.ic-chip-cancelled { background: var(--td-red-soft); color: var(--td-red); }
+.ic-sub > td { background: var(--td-card-2); border-radius: 10px; padding: 12px; }
+.ic-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 12px; }
+.ic-form .ic-grow { flex: 1 1 220px; }
+.ic-confirm { flex: 1 1 100%; margin: 0; font-size: 13px; color: var(--td-ink); }
+.ic-danger { background: var(--td-red); border-color: var(--td-red); color: #fff; }
+.ic-ok-note { background: var(--td-green-soft); color: var(--td-green); font-size: 12px; padding: 8px 10px; border-radius: 9px; margin: 0 0 8px; }
+.ic-roster { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 6px 14px; }
+.ic-roster li { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 13px; padding: 4px 0; border-bottom: 1px solid var(--td-line); }
+.ic-mark-present { background: var(--td-green-soft); color: var(--td-green); }
+.ic-mark-late { background: var(--td-card); color: var(--td-ink); border: 1px solid var(--td-line); }
+.ic-mark-absent { background: var(--td-red-soft); color: var(--td-red); }
+.ic-mark-unmarked { background: var(--td-card); color: var(--td-muted); border: 1px dashed var(--td-line); }
+@media (max-width: 700px) { .ic-filters label { flex: 1 1 140px; } .ic-filters input, .ic-filters select { width: 100%; } }
+
+/* Phones: the two tables become stacked cards (no sideways scrolling, nothing hidden off-screen). */
+@media (max-width: 700px) {
+  .ic-table { min-width: 0; }
+  .ic-table thead { display: none; }
+  .ic-table, .ic-table tbody { display: block; }
+  .ic-table tr { display: block; padding: 10px 0; border-bottom: 1px solid var(--td-line); }
+  .ic-table td { display: block; border: 0; padding: 2px 0; text-align: left; }
+  .ic-table td[data-label]::before { content: attr(data-label); display: inline-block; min-width: 84px; font-size: 10px; letter-spacing: .05em; text-transform: uppercase; color: var(--td-muted); }
+  .ic-table .io-to { display: inline; margin-left: 6px; }
+  .ic-actions { text-align: left; white-space: normal; padding-top: 8px !important; }
+  .ic-actions .btn-sm { margin: 0 6px 6px 0; }
+  .ic-table tr.ic-sub { padding: 0; border: 0; margin-top: 6px; }
+  .ic-roster { grid-template-columns: 1fr; }
+}
+
+/* ---- week grid + schedule form (audit item 8) ---- */
+.ic-viewbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.ic-seg { display: inline-flex; border: 1px solid var(--td-line); border-radius: 9px; overflow: hidden; }
+.ic-seg button { background: var(--td-card); color: var(--td-muted); border: 0; padding: 6px 12px; font-size: 12px; min-height: 34px; cursor: pointer; }
+.ic-seg button.on { background: var(--td-ink); color: var(--td-card); }
+.ic-sched { background: var(--td-card-2); border-radius: 10px; padding: 12px; margin: 0 0 12px; }
+.ic-sched select { font-size: 13px; min-height: 36px; max-width: 100%; }
+.ic-weeknav { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 10px; }
+.ic-weeknav strong { font-size: 13px; margin: 0 4px; }
+.ic-week { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; }
+.ic-day { background: var(--td-card-2); border-radius: 10px; padding: 8px; min-width: 0; display: flex; flex-direction: column; gap: 6px; min-height: 120px; }
+.ic-day.today { outline: 2px solid var(--td-ink); outline-offset: -2px; }
+.ic-dayhead { display: flex; justify-content: space-between; align-items: baseline; font-size: 11px; color: var(--td-muted); text-transform: uppercase; letter-spacing: .04em; }
+.ic-dayhead b { font-size: 15px; color: var(--td-ink); }
+.ic-none { font-size: 11px; }
+.ic-slot { text-align: left; background: var(--td-card); color: var(--td-ink); border: 1px solid var(--td-line); border-left: 4px solid var(--td-ink); border-radius: 8px; padding: 6px 8px; display: flex; flex-direction: column; gap: 1px; cursor: pointer; font: inherit; min-height: 44px; }
+.ic-slot strong { font-size: 13px; overflow-wrap: anywhere; }
+.ic-slot small, .ic-slot-time { font-size: 11px; color: var(--td-muted); overflow-wrap: anywhere; }
+.ic-slot.sel { box-shadow: 0 0 0 2px var(--td-ink); }
+.ic-slot-completed { border-left-color: var(--td-green); }
+.ic-slot-cancelled { border-left-color: var(--td-red); opacity: .66; }
+.ic-slot-cancelled strong { text-decoration: line-through; }
+.ic-slot-tag { font-weight: 600; }
+.ic-detail { margin-top: 12px; background: var(--td-card-2); border-radius: 10px; padding: 12px; }
+.ic-sub-card { margin-top: 10px; }
+@media (max-width: 900px) { .ic-week { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .ic-week { grid-template-columns: 1fr; } .ic-day { min-height: 0; } }

@@ -2,15 +2,19 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   listFeeRecords, createFees, markFeePaid, deleteFee, getPayoutStatus, listBatches, listStudents,
+  listInstituteBatches, listInstituteStudents, getRole,
   sendFeeRemindersNow, FeeRecordDetail, PayoutStatus, BatchOut,
 } from '../api/client';
 import Layout from '../components/Layout';
+import { ListSkeleton, EmptyState, ErrorState, useLoadErrors } from '../components/ListState';
+import { parseUtc, inrRupees, rupeesToPaise, paiseToRupees } from '../lib/money';
+import { errText } from '../lib/errors';
 
 interface StudentLite { id: string; name: string; }
 type Filter = 'unpaid' | 'paid' | 'all';
 
-const inr = (n: number) => `₹${n.toLocaleString('en-IN')}`;
-const fmtDate = (iso: string) => new Date(iso).toLocaleDateString();
+const inr = inrRupees;
+const fmtDate = (iso: string) => parseUtc(iso).toLocaleDateString();
 
 export default function Payments() {
   const [fees, setFees] = useState<FeeRecordDetail[]>([]);
@@ -34,15 +38,18 @@ export default function Payments() {
   const [sending, setSending] = useState(false);
   const [result, setResult] = useState<{ checked: number; sent: number; failed: number; skipped_plan: number } | null>(null);
 
+  const [feesLoaded, setFeesLoaded] = useState(false);
+  const [feesFailed, setFeesFailed] = useState(false);
   function refresh() {
-    listFeeRecords().then(setFees);
+    listFeeRecords().then((f) => { setFees(f); setFeesFailed(false); }).catch(() => setFeesFailed(true)).finally(() => setFeesLoaded(true));
   }
 
   useEffect(() => {
     refresh();
     getPayoutStatus().then(setPayout).catch(() => {});
-    listBatches().then(setBatches);
-    listStudents().then(setStudents);
+    const admin = getRole() === 'institute_admin';
+    (admin ? listInstituteBatches() : listBatches()).then(setBatches).catch(() => {});
+    (admin ? listInstituteStudents() : listStudents()).then(setStudents).catch(() => {});
   }, []);
 
   const shown = useMemo(
@@ -70,9 +77,8 @@ export default function Payments() {
       setNotice(`Added ${res.created_count} fee${res.created_count === 1 ? '' : 's'}.`);
       setAmount(''); setDescription('');
       refresh();
-    } catch (err: any) {
-      const detail = err?.response?.data?.detail;
-      setError(typeof detail === 'string' ? detail : 'Could not add fees.');
+    } catch (err) {
+      setError(errText(err, 'Could not add fees.'));
     } finally {
       setSaving(false);
     }
@@ -88,14 +94,14 @@ export default function Payments() {
     if (!Number.isFinite(amt) || amt <= 0) { setError('Enter an amount greater than zero.'); return; }
     setError('');
     try { await markFeePaid(f.id, amt === left ? undefined : amt); refresh(); }
-    catch (err: any) { setError(err?.response?.data?.detail || 'Could not update that fee.'); }
+    catch (err) { setError(errText(err, 'Could not update that fee.')); }
   }
 
   async function handleDelete(id: string) {
     if (!window.confirm('Delete this unpaid fee?')) return;
     setError('');
     try { await deleteFee(id); refresh(); }
-    catch (err: any) { setError(err?.response?.data?.detail || 'Could not delete that fee.'); }
+    catch (err) { setError(errText(err, 'Could not delete that fee.')); }
   }
 
   async function handleSendReminders() {
@@ -104,10 +110,9 @@ export default function Payments() {
     setReminderError('');
     try {
       setResult(await sendFeeRemindersNow());
-    } catch (err: any) {
+    } catch (err) {
       // 402 = plan doesn't include reminders, 429 = too many attempts; both carry a plain-string detail
-      const detail = err?.response?.data?.detail;
-      setReminderError(typeof detail === 'string' ? detail : 'Could not send reminders.');
+      setReminderError(errText(err, 'Could not send reminders.'));
     } finally {
       setSending(false);
     }
@@ -188,8 +193,15 @@ export default function Payments() {
         </div>
       </div>
 
-      {shown.length === 0 ? (
-        <p className="empty">{filter === 'unpaid' ? 'No unpaid fees.' : 'Nothing here yet.'}</p>
+      {!feesLoaded ? (
+        <ListSkeleton />
+      ) : shown.length === 0 && feesFailed ? (
+        <ErrorState message="Could not load the fee records." onRetry={refresh} />
+      ) : shown.length === 0 ? (
+        <EmptyState
+          title={filter === 'unpaid' ? 'No unpaid fees' : filter === 'paid' ? 'No paid fees yet' : 'No fees yet'}
+          hint={fees.length === 0 ? 'Create a fee above and it will be listed here.' : undefined}
+        />
       ) : (
         <div className="card" style={{ padding: 0, overflow: 'auto' }}>
           <table>
@@ -198,7 +210,7 @@ export default function Payments() {
             </thead>
             <tbody>
               {shown.map((f) => {
-                const overdue = !f.is_paid && new Date(f.due_date) < new Date();
+                const overdue = !f.is_paid && parseUtc(f.due_date) < new Date();
                 return (
                   <tr key={f.id}>
                     <td>{f.student_name}{f.batch_name ? <span style={{ color: 'var(--muted)' }}> · {f.batch_name}</span> : null}</td>
@@ -212,7 +224,7 @@ export default function Payments() {
                             <span className="badge">{f.payment_mode === 'online' ? 'Paid online' : 'Paid'}</span>
                           </>
                         : f.amount_paid > 0
-                          ? <span className="badge badge-muted">Part-paid · {inr(f.amount_due - f.amount_paid)} left</span>
+                          ? <span className="badge badge-muted">Part-paid · {inr(paiseToRupees(rupeesToPaise(f.amount_due) - rupeesToPaise(f.amount_paid)))} left</span>
                           : overdue ? <span className="badge badge-danger">Overdue</span> : <span className="badge badge-muted">Due</span>}
                       {f.duplicate_payment && (
                         <span className="badge badge-flag" style={{ marginLeft: 6 }} title="More money was taken for this fee than is owed. Refund the extra payment from your Razorpay dashboard; this flag clears by itself once the refund completes.">

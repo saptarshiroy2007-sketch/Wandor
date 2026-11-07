@@ -1,0 +1,123 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wandor loader preview</title>
+<style>
+:root{--paper:#f2efe6;--ink:#111;--signal-red:#d62828;--muted:#6a6963;--font-display:"Archivo Black","Arial Black",Impact,sans-serif}
+:root[data-theme=dark]{--paper:#17140f;--ink:#f2efe6}
+body{margin:0;font-family:system-ui,sans-serif;background:var(--paper);color:var(--ink)}
+.ctl{position:fixed;z-index:2000;top:10px;right:10px;display:flex;gap:8px}
+.ctl button{font:600 13px system-ui;padding:8px 12px;border:2px solid var(--ink);background:var(--paper);color:var(--ink);cursor:pointer}
+/* preview only: Archivo is not loaded here, so a heavy fallback font stands in for it */
+/* Full-screen login loader. Constructivist: ink square, red accents, quarter-turn ring, a row of
+   "roll-call" boxes that tick over like attendance being marked. Uses the app tokens so dark mode works.
+   The 0.2 s entrance delay means a fast login never flashes the screen. */
+.ld-overlay {
+  position: fixed; inset: 0; z-index: 1000;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px;
+  padding: 24px; text-align: center;
+  background: var(--paper); color: var(--ink);
+  animation: ld-in 0.25s ease 0.2s both;
+}
+@keyframes ld-in { from { opacity: 0; } to { opacity: 1; } }
+
+.ld-stage { position: relative; width: 132px; height: 132px; }
+
+.ld-ring {
+  position: absolute; inset: 0;
+  border: 3px solid var(--ink);
+  animation: ld-turn 4s cubic-bezier(0.65, 0, 0.35, 1) infinite;
+}
+.ld-dot {            /* red square riding one corner of the ring */
+  position: absolute; top: -11px; left: -11px;
+  width: 19px; height: 19px; background: var(--signal-red);
+}
+@keyframes ld-turn {
+  0%, 12%   { transform: rotate(0deg); }
+  25%, 37%  { transform: rotate(90deg); }
+  50%, 62%  { transform: rotate(180deg); }
+  75%, 87%  { transform: rotate(270deg); }
+  100%      { transform: rotate(360deg); }
+}
+
+.ld-mark {
+  position: absolute; top: 50%; left: 50%;
+  width: 76px; height: 76px; margin: -38px 0 0 -38px;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--ink); color: var(--paper);
+  font-family: var(--font-display); font-weight: 900; font-stretch: 70%;
+  font-size: 56px; line-height: 1;
+  overflow: hidden;
+  animation: ld-pulse 2s ease-in-out infinite;
+}
+.ld-mark::after {    /* red bar sweeping along the bottom edge */
+  content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 9px;
+  background: var(--signal-red);
+  animation: ld-bar 2s ease-in-out infinite;
+}
+@keyframes ld-pulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.05); } }
+@keyframes ld-bar {
+  0%   { transform: scaleX(0); transform-origin: left; }
+  45%  { transform: scaleX(1); transform-origin: left; }
+  55%  { transform: scaleX(1); transform-origin: right; }
+  100% { transform: scaleX(0); transform-origin: right; }
+}
+
+.ld-word {
+  display: flex; gap: 0.08em;
+  font-family: var(--font-display); font-weight: 900; font-stretch: 70%;
+  font-size: 30px; letter-spacing: 0.08em; text-transform: uppercase;
+}
+.ld-letter { animation: ld-rise 1.8s ease-in-out infinite; }
+@keyframes ld-rise {
+  0%, 100% { opacity: 0.25; transform: translateY(4px); }
+  40%      { opacity: 1;    transform: none; }
+}
+
+.ld-ticks { display: flex; gap: 8px; }
+.ld-tick {
+  width: 15px; height: 15px; border: 2px solid var(--ink);
+  animation: ld-tick 2.5s ease-in-out infinite;
+}
+@keyframes ld-tick {
+  0%, 100% { background: transparent; border-color: var(--ink); }
+  20%, 55% { background: var(--signal-red); border-color: var(--signal-red); }
+}
+
+.ld-msg {
+  margin: 0; min-height: 1.4em; font-size: 15px; color: var(--ink);
+  animation: ld-fade 0.4s ease both;
+}
+.ld-slow {
+  margin: -8px 0 0; max-width: 300px; font-size: 13px; color: var(--muted);
+  animation: ld-fade 0.6s ease both;
+}
+@keyframes ld-fade { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .ld-overlay, .ld-ring, .ld-mark, .ld-mark::after, .ld-letter, .ld-tick, .ld-msg, .ld-slow { animation: none; }
+  .ld-mark::after { transform: scaleX(0.5); transform-origin: left; }
+  .ld-tick:nth-child(-n+3) { background: var(--signal-red); border-color: var(--signal-red); }
+}
+</style></head><body>
+<div class="ctl"><button id="replay">Replay</button><button id="theme">Dark / light</button></div>
+<div id="mount"></div>
+<script>
+const MSGS=['Checking your details\u2026','Opening your classroom\u2026','Gathering today\u2019s classes\u2026'];
+let timer;
+function show(){
+  clearInterval(timer);
+  const m=document.getElementById('mount'); let el=0;
+  const word='WANDOR'.split('').map((c,i)=>`<span class="ld-letter" style="animation-delay:${i*0.12}s">${c}</span>`).join('');
+  const ticks=[0,1,2,3,4].map(i=>`<span class="ld-tick" style="animation-delay:${i*0.28}s"></span>`).join('');
+  const render=()=>{const step=Math.floor(el/2);
+    m.innerHTML=`<div class="ld-overlay" role="status"><div class="ld-stage"><div class="ld-ring"><span class="ld-dot"></span></div><div class="ld-mark">W</div></div><div class="ld-word">${word}</div><div class="ld-ticks">${ticks}</div><p class="ld-msg">${MSGS[step%MSGS.length]}</p>${el>=6?'<p class="ld-slow">Waking the server. The first login after a quiet spell can take a few seconds.</p>':''}</div>`;};
+  render();
+  // re-render only the text part so the CSS animations keep running smoothly
+  timer=setInterval(()=>{el++;const step=Math.floor(el/2);
+    const msg=m.querySelector('.ld-msg'); if(el%2===0){const n=msg.cloneNode(); n.textContent=MSGS[step%MSGS.length]; msg.replaceWith(n);}
+    if(el===6){m.querySelector('.ld-overlay').insertAdjacentHTML('beforeend','<p class="ld-slow">Waking the server. The first login after a quiet spell can take a few seconds.</p>');}
+  },1000);
+}
+document.getElementById('replay').onclick=show;
+document.getElementById('theme').onclick=()=>{const r=document.documentElement; r.dataset.theme=r.dataset.theme==='dark'?'':'dark';};
+show();
+</script></body></html>

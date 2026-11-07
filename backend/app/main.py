@@ -1,14 +1,11 @@
 import logging
-from pathlib import Path
-
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import DataError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
 
 from .database import engine, Base, settings
-from .routers import auth, classes, tests, payments, students, attendance, uploads, parents, institute, batches, billing, admin
+from .routers import auth, classes, tests, payments, students, attendance, uploads, parents, institute, batches, billing, admin, communications, institute_fees, notifications, messages
 from .services.fee_reminders import start_scheduler, stop_scheduler
 
 # NOTE: alembic/ is the source of truth for schema changes - migrations, not this
@@ -37,12 +34,14 @@ async def _bad_value_in_url(request: Request, exc: DataError):
     return JSONResponse(status_code=404, content={"detail": "Not found"})
 
 
+_cors_origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()] or ["*"]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # tighten this before you actually ship
+    allow_origins=_cors_origins,  # CORS_ORIGINS in .env; "*" until you set it
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["X-Account-Status", "X-Account-Can-Pay"],
+    expose_headers=["X-Account-Status", "X-Account-Can-Pay", "Content-Disposition"],
 )
 
 app.include_router(auth.router)
@@ -55,15 +54,15 @@ app.include_router(attendance.router)
 app.include_router(uploads.router)
 app.include_router(parents.router)
 app.include_router(institute.router)
+app.include_router(institute_fees.router)
 app.include_router(batches.router)
 app.include_router(admin.router)
+app.include_router(communications.router)
+app.include_router(notifications.router)
+app.include_router(messages.router)
 
-# Only relevant when storage_backend == "local" - serves uploaded test documents back out.
-# Once you're on multiple backend instances behind a load balancer, switch to storage_backend=s3
-# instead (see services/storage.py), since local disk won't be shared across instances.
-if settings.storage_backend == "local":
-    Path(settings.upload_dir).mkdir(parents=True, exist_ok=True)
-    app.mount("/uploads", StaticFiles(directory=settings.upload_dir), name="uploads")
+# Uploaded files are NOT served from a public directory any more. GET /uploads/{name} (routers/uploads.py)
+# only answers for an expiring signed link; with STORAGE_BACKEND=s3 the links point at the private bucket.
 
 
 @app.on_event("startup")
@@ -74,6 +73,12 @@ def _on_startup():
         logging.getLogger(__name__).warning(
             "FEE_PLATFORM_COMMISSION_BPS is 0: Razorpay's fee on every online student fee "
             "payment is absorbed by the platform. Set a commission before enabling online fees."
+        )
+    if settings.storage_backend == "local" and not settings.database_url.startswith("sqlite"):
+        logging.getLogger(__name__).warning(
+            "STORAGE_BACKEND=local with a real database: uploaded test papers and photos live on this server's "
+            "disk and are LOST when it redeploys or restarts on a fresh disk. Set STORAGE_BACKEND=s3 "
+            "(see backend/.env.example)."
         )
     start_scheduler()
 

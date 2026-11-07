@@ -1,114 +1,85 @@
-# Wandor — Skeleton
+# Wandor
 
-MVP for solo teachers / 2-3 person coaching centres: scheduling + notifications,
-fee tracking, and two test modes (auto-MCQ, locked-document).
+Coaching management for Indian teachers and institutes: schedule classes, take attendance, run tests
+(MCQ, and locked document tests once the Android app exists), message parents and students, and collect student
+fees. Teachers and institutes subscribe to Wandor; the two founders run the business from a separate admin panel.
 
-## Architecture
+**Stack:** FastAPI + SQLAlchemy 2 + Alembic on Postgres (Supabase), React 18 + Vite, Capacitor 6 (Android wrapper,
+not generated yet), Razorpay for payments, WhatsApp/Twilio for phone messages, an in-app notification bell.
 
-**One React web app, wrapped by Capacitor for Android.** Not two separate apps.
-The scheduling/payments/test-taking UI is 100% shared code — write it once, it
-runs in a browser tab AND as the installed Android app. The only native code is
-a single small plugin for the one thing that genuinely requires OS-level access:
-the locked-test anti-cheat feature.
+**Roles:** Super admin (the founders), Institute admin, Institute teacher (assigned batches only, no money),
+Freelance teacher, Student, Parent. See [docs/business-rules.md](docs/business-rules.md).
+
+## Documentation
+
+All docs live in **[docs/](docs/README.md)**. The usual starting points:
+
+| I want to... | Read |
+|---|---|
+| Run it locally | [docs/development.md](docs/development.md) |
+| Understand the design | [docs/architecture.md](docs/architecture.md), [docs/adr/](docs/adr/README.md) |
+| Know the rules (roles, plans, grace, ban, messaging) | [docs/business-rules.md](docs/business-rules.md) |
+| See tables / endpoints / env vars | [docs/reference/](docs/reference) (generated from code, never edit by hand) |
+| Deploy or fix production | [docs/deployment.md](docs/deployment.md), [docs/operations.md](docs/operations.md) |
+| Run the tests | [docs/testing.md](docs/testing.md) |
+| See what is left before launch | [docs/deployment.md](docs/deployment.md#first-production-release-checklist) and the open lists in HANDOFF.md |
+
+History: [CHANGELOG.md](CHANGELOG.md) and HANDOFF.md (the running engineering log; START_HERE.md is the short brief for a new AI session).
+
+## Repository layout
 
 ```
-backend/               FastAPI + Postgres (unchanged from before)
-  app/
-    models.py, schemas.py, auth.py
-    routers/            auth, classes, tests, payments
-    services/           notify.py (WhatsApp+SMS), mcq_gen.py
-
-webapp/                 React + Vite + Capacitor — this IS the mobile app once wrapped
-  src/
-    api/client.ts        talks to the FastAPI backend
-    plugins/lockTask.ts   TS interface to the native plugin, no-ops gracefully on web
-    pages/
-      Login.tsx
-      Dashboard.tsx        class list + cancel
-      ScheduleClass.tsx
-      TakeTest.tsx          MCQ form OR locked-document view depending on test type
-      Payments.tsx          fee tracker table
-  capacitor.config.ts
-
-  android-plugin-src/    NOT yet inside an actual android/ folder - see setup below
-    com/wandor/app/plugins/LockTaskPlugin.kt
+backend/    FastAPI app (app/), Alembic migrations (alembic/, 0001 to 0025), tests (tests/), operator scripts (scripts/)
+webapp/     React app; android-plugin-src/ holds the lock plugin source (no android/ project yet)
+scripts/e2e real-browser seed + check scripts (manual)
+docs/       documentation; docs/reference/ is generated
 ```
 
-## Why Capacitor instead of full native
-
-- One codebase for web + mobile UI = way less to maintain for a small/solo team
-- You already know Python (backend) and are learning Kotlin — Capacitor lets you
-  use that Kotlin exactly where it's actually needed (the lock feature) instead
-  of writing an entire parallel Android app
-- Downside, to be upfront about it: Capacitor apps feel slightly less "native" than
-  fully native ones, and you're trusting a webview for the UI. For this use case
-  (forms, lists, a test-taking screen) that tradeoff is fine — this isn't a
-  graphics-heavy app.
-
-## Setting up the Android wrapper (do this once webapp/ has real content)
+## Quick start
 
 ```bash
-cd webapp
-npm install
-npm run build
-npx cap add android          # generates the android/ folder from scratch
-npx cap sync
-```
-
-Then:
-1. Copy `android-plugin-src/com/wandor/app/plugins/LockTaskPlugin.kt` into
-   `android/app/src/main/java/com/wandor/app/plugins/`
-2. Register it in the generated `MainActivity.java` — see the comment block at
-   the bottom of `LockTaskPlugin.kt` for the exact two-line override needed
-   (`onUserLeaveHint()` isn't exposed to plugins by default, so the host
-   Activity needs to forward it)
-3. Open `android/` in Android Studio to build/run on a device or emulator
-
-## Fixed in this pass (see HANDOFF.md for full detail)
-
-- Student-facing auth — real JWT login via `POST /auth/student-login`, role-aware tokens
-- Students router — was entirely missing; teachers now have `POST/GET/DELETE /students`
-- File upload endpoint — `POST /uploads/test-document`, local disk by default, swappable to S3
-- Attendance tracking — `AttendanceRecord` model + `/attendance/*` routes
-- Real LLM wiring in `mcq_gen.py` — Anthropic call, falls back to placeholder stub if no API key
-- Alembic migrations — `alembic/` scaffolded, initial schema hand-written (see HANDOFF.md for why)
-
-## Still not built (unchanged priorities from before)
-
-- Attendance-based dropout-risk flagging, fee-reminder scheduler, rank/percentile,
-  adaptive difficulty — planned as deterministic rule-based engines, not LLM calls
-- Multi-tenant white-label branding config
-- (Parent login now exists: a parent signs in with the child's phone + parent PIN, sees fees/attendance/results and can pay fees. See HANDOFF.md.)
-- Tier-2 device-owner/MDM lock (current lock is screen-pinning, exitable via a
-  long-press gesture that gets logged — be upfront with institutes that this is
-  "flags attempted cheating," not "physically impossible to cheat," unless you
-  build the MDM tier later)
-
-## Running the backend
-
-```bash
+# backend
 cd backend
 python -m venv venv && source venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env
-alembic upgrade head    # applies migrations - do this instead of relying on create_all in prod
+pip install -r requirements-dev.txt
+cp .env.example .env            # set JWT_SECRET at least
+alembic upgrade head            # on Postgres, never rely on create_all
 uvicorn app.main:app --reload
+
+# web app (second terminal)
+cd webapp && npm ci && npm run dev      # http://localhost:5173
+
+# checks
+cd backend && python -m pytest tests -q && python -m scripts.gen_docs --check
+cd webapp && npx tsc --noEmit && npm run build
 ```
 
-## Running the web app
+Full setup and troubleshooting: [docs/development.md](docs/development.md). Without WhatsApp, Twilio or Razorpay
+keys the app still runs; messages fail quietly and online payment is off.
 
-```bash
-cd webapp
-npm install
-npm run dev   # http://localhost:5173
-```
+## Where things stand
+
+Built: auth and lockouts for every role, classes and a week grid for institute admins, attendance (with late),
+tests (MCQ and locked document), fees (Razorpay Route, ledger, part payments), subscriptions with GST invoices and
+prorated upgrades, parent and student messaging, the in-app notification centre, private uploads with signed
+links, the platform admin with the paid, buffer, grace, ban lifecycle, and the redesigned web UI.
+
+**Not verified:** everything on Postgres (migrations 0020 to 0025 have only run on SQLite), real Razorpay, WhatsApp,
+SMS and S3 delivery, a real phone and a screen reader.
+
+**Not built:** the Android project (only the plugin source), push notifications, phone-message quota and extras
+billing, a privacy policy and terms page, error monitoring, CI.
+
+## Android app
+
+Not generated yet. Steps and the Play Store notes are in [docs/deployment.md](docs/deployment.md#6-android-app).
 
 ## Billing and fee payments
 
 Subscriptions (what institutes/teachers pay Wandor), online fee payment by students and parents
 (Razorpay Route), part-payments, receipts, refund handling and fee notices are built. Status, setup
 steps, open decisions and the remaining phases are in **HANDOFF.md -> "WHAT TO DO NEXT (billing)"**.
-Backend tests (run from `backend/`): `python -m tests.test_billing_flow`, `python -m tests.test_migration_0015`, `python -m tests.test_migration_0016` and `python -m tests.test_migration_0017`.
+Backend tests (run from `backend/`): `python -m pytest tests -q` (see [docs/testing.md](docs/testing.md)).
 
 Subscription prices in `backend/app/plans.py` are **base prices excluding GST**; GST (`GST_RATE_BPS`, 18% default) is added on top. Create each Razorpay Plan at base + GST - `GET /billing/plans` returns the exact paise to use.
 
@@ -128,9 +99,9 @@ A founder-only panel at **`/admin-login`** (not linked from anywhere in the app)
 
 **Release checklist** (in this order; the founder script needs the tables from migration 0019)
 1. Deploy the backend and webapp.
-2. `cd backend && alembic upgrade head` (migration 0019 creates `platform_admins`, so this must come before step 3).
+2. `cd backend && alembic upgrade head` (migration 0019 creates `platform_admins`, so this must come before step 3; **0020 to 0025 have never run on Supabase**, so back up first and read [docs/deployment.md](docs/deployment.md#first-production-release-checklist)).
 3. Create both founder logins: `cd backend && python -m scripts.create_platform_admin <phone> <password>` (run once per founder; re-running updates the password).
-4. Set `ENFORCEMENT_START` in `backend/.env` to the release date (UTC, e.g. `2026-11-01`) and restart. Until it is set, nothing changes for any account.
+4. Set `ENFORCEMENT_START` in `backend/.env` to the date you have chosen and announced to customers (UTC, ISO format) and restart. Do not copy an example date. Until it is set, nothing changes for any account.
 
 **What happens at that date:** accounts already unpaid or on the free tier get a 3-day buffer from `ENFORCEMENT_START`, then 15 days of limited grace, and are banned 18 days after the release date unless they pay (or a founder extends their grace).
 

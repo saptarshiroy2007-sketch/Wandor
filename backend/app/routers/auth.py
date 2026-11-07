@@ -2,7 +2,11 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 from datetime import datetime, timedelta
+import logging
+import re
 import secrets
+
+from sqlalchemy import func
 
 from ..database import get_db, settings
 from ..models import Teacher, Student, Institute, OtpCode
@@ -11,10 +15,12 @@ from ..schemas import (
     TeacherSignup, InstituteSignup, PasswordChange, TeacherProfile, TeacherJoinInstitute,
     PasswordResetRequest, PasswordResetConfirm, SignupPending, PostSignupVerify,
     TeacherProfileUpdate, _profile_completion_pct,
+    SignupResend,
 )
 from ..auth import verify_password, hash_password, create_access_token, get_current_teacher, _decode
 from ..services.notify import notify
 from ..services import subscriptions as subs
+from ..services import lockout
 from ..ratelimit import rate_limit
 from ..models import Batch
 
@@ -26,28 +32,47 @@ _any_bearer = OAuth2PasswordBearer(tokenUrl="/auth/login", auto_error=False)
 
 
 _login_limit = [Depends(rate_limit("login", "rate_limit_login_per_min"))]
+# Everything that can SEND a paid code (signup, password-reset request) gets its own, tighter per-IP bucket.
+_otp_limit = [Depends(rate_limit("otp", "rate_limit_otp_per_min"))]
+
+
+def _signup_pending(phone: str, reason: str | None) -> SignupPending:
+    """`sent` is False when no new code went out (cooldown / caps); the screen then says why instead of
+    pretending, and still lets the person enter a code they already have."""
+    if reason is None:
+        return SignupPending(phone=phone)
+    return SignupPending(phone=phone, sent=False, message=_OTP_BLOCK_TEXT[reason])
+
+
+def _unverified_detail(reason: str | None) -> str:
+    """403 text for a right-password login on a phone that never finished verification. Only claims a new
+    code was sent when one really was; otherwise says why not (an earlier code may still be valid)."""
+    if reason is None:
+        return "Phone not verified yet. We've sent a new code - verify it to activate your account."
+    return "Phone not verified yet. " + _OTP_BLOCK_TEXT[reason] + (
+        " If you already have a code, enter it to activate your account." if reason in ("cooldown", "hourly_cap") else "")
 
 
 @router.post("/login", response_model=Token, dependencies=_login_limit)
 def login(payload: TeacherLogin, db: Session = Depends(get_db)):
+    lockout.begin_attempt(db, lockout.TEACHER_LOGIN, payload.phone)  # counted BEFORE the check, per phone
     teacher = db.query(Teacher).filter(Teacher.phone == payload.phone).first()
     if not teacher or not verify_password(payload.password, teacher.hashed_password):
+        lockout.record_failure(db, lockout.TEACHER_LOGIN, payload.phone)
         raise HTTPException(status_code=401, detail="Wrong phone number or password")
+    lockout.clear(db, lockout.TEACHER_LOGIN, payload.phone)
     if not teacher.phone_verified:
         # Credentials are right, but this account came from self-signup and never
         # finished OTP verification - see teacher_signup below. Sending a fresh code
         # here (rather than making them go back to the signup form) covers the
         # "signed up, got distracted, came back days later to log in" case smoothly.
-        _send_otp(db, "teacher_signup", teacher.phone, "signup_verification")
-        raise HTTPException(
-            status_code=403,
-            detail="Phone not verified yet. We've sent a new code - verify it to activate your account.",
-        )
+        reason = _send_otp(db, "teacher_signup", teacher.phone, "signup_verification")
+        raise HTTPException(status_code=403, detail=_unverified_detail(reason))
     token = create_access_token(teacher.id, role="teacher")
     return Token(access_token=token)
 
 
-@router.post("/teacher-signup", response_model=SignupPending)
+@router.post("/teacher-signup", response_model=SignupPending, dependencies=_otp_limit)
 def teacher_signup(payload: TeacherSignup, db: Session = Depends(get_db)):
     """Self-service signup for an INDEPENDENT teacher (institute_id stays None).
     Students never get an equivalent endpoint - they're only ever created by a
@@ -59,6 +84,7 @@ def teacher_signup(payload: TeacherSignup, db: Session = Depends(get_db)):
     row already exists for this phone (they started signup, got distracted, came
     back), this resends a fresh code against the SAME row instead of 400ing - only
     a phone that's already fully verified blocks a repeat signup."""
+    _require_sendable_number(payload.phone)
     existing = db.query(Teacher).filter(Teacher.phone == payload.phone).first()
     if existing and existing.phone_verified:
         raise HTTPException(status_code=400, detail="A teacher with this phone already exists")
@@ -73,17 +99,35 @@ def teacher_signup(payload: TeacherSignup, db: Session = Depends(get_db)):
             name=payload.name,
             phone=payload.phone,
             hashed_password=hash_password(payload.password),
-            is_owner=False,
             phone_verified=False,
         )
         db.add(teacher)
     db.commit()
 
-    _send_otp(db, "teacher_signup", payload.phone, "signup_verification")
-    return SignupPending(phone=payload.phone)
+    return _signup_pending(payload.phone, _send_otp(db, "teacher_signup", payload.phone, "signup_verification"))
 
 
-@router.post("/teacher-signup/verify", response_model=Token)
+@router.post("/signup-resend", response_model=SignupPending, dependencies=_otp_limit)
+def signup_resend(payload: SignupResend, db: Session = Depends(get_db)):
+    """\"Send the code again\" on the signup verify screen, which only has the phone number. Uses the same
+    cooldown / hourly / daily caps as every other code send (so it cannot be used to burn the SMS budget),
+    and answers the same way whether or not a pending signup exists for the phone: it only ever sends to an
+    UNVERIFIED account, and never says whether one was found."""
+    _require_sendable_number(payload.phone)
+    if payload.role == "teacher":
+        acct = db.query(Teacher).filter(Teacher.phone == payload.phone).first()
+        otp_role = "teacher_signup"
+    elif payload.role == "institute_admin":
+        acct = db.query(Institute).filter(Institute.owner_phone == payload.phone).first()
+        otp_role = "institute_signup"
+    else:
+        raise HTTPException(status_code=400, detail="Unknown role")
+    if not acct or acct.phone_verified:
+        return SignupPending(phone=payload.phone, message="If this number has a signup waiting, a new code is on its way.")
+    return _signup_pending(payload.phone, _send_otp(db, otp_role, payload.phone, "signup_verification"))
+
+
+@router.post("/teacher-signup/verify", response_model=Token, dependencies=_login_limit)
 def teacher_signup_verify(payload: PostSignupVerify, db: Session = Depends(get_db)):
     teacher = db.query(Teacher).filter(Teacher.phone == payload.phone).first()
     if not teacher:
@@ -103,7 +147,7 @@ def teacher_signup_verify(payload: PostSignupVerify, db: Session = Depends(get_d
     return Token(access_token=token)
 
 
-@router.post("/institute-signup", response_model=SignupPending)
+@router.post("/institute-signup", response_model=SignupPending, dependencies=_otp_limit)
 def institute_signup(payload: InstituteSignup, db: Session = Depends(get_db)):
     """Self-service institute signup - creates the Institute row and activates its
     login password in one request, replacing the old manual DB-insert +
@@ -112,6 +156,7 @@ def institute_signup(payload: InstituteSignup, db: Session = Depends(get_db)):
 
     Same phone_verified gate as teacher_signup above - see that docstring for the
     resend-on-repeat-signup behavior, which works identically here."""
+    _require_sendable_number(payload.owner_phone)
     existing = db.query(Institute).filter(Institute.owner_phone == payload.owner_phone).first()
     if existing and existing.phone_verified:
         raise HTTPException(status_code=400, detail="An institute with this phone already exists")
@@ -130,11 +175,10 @@ def institute_signup(payload: InstituteSignup, db: Session = Depends(get_db)):
         db.add(institute)
     db.commit()
 
-    _send_otp(db, "institute_signup", payload.owner_phone, "signup_verification")
-    return SignupPending(phone=payload.owner_phone)
+    return _signup_pending(payload.owner_phone, _send_otp(db, "institute_signup", payload.owner_phone, "signup_verification"))
 
 
-@router.post("/institute-signup/verify", response_model=Token)
+@router.post("/institute-signup/verify", response_model=Token, dependencies=_login_limit)
 def institute_signup_verify(payload: PostSignupVerify, db: Session = Depends(get_db)):
     institute = db.query(Institute).filter(Institute.owner_phone == payload.phone).first()
     if not institute:
@@ -164,13 +208,18 @@ def _account_label(db: Session, s: Student) -> str:
 
 
 def _resolve_student(db: Session, phone: str, secret: str, hash_attr: str,
-                     institute_id: str | None, student_id: str | None) -> Student:
+                     institute_id: str | None, student_id: str | None, scope: str) -> Student:
     """Student.phone is only unique per tenant, so one phone can match several students (a kid
     with two tutors). The old code took .first() and checked the secret against only that row:
     the second tutor's student could never log in, or - when two PINs happened to match - landed in
     the OTHER tenant's account. Now every matching row is checked; if exactly one accepts the
     secret that's the account, if several do the client gets a 409 + choices and retries with
-    student_id. A wrong secret is always the same generic 401."""
+    student_id. A wrong secret is always the same generic 401.
+
+    Guessing is capped per phone number (services/lockout.py): the try is counted BEFORE the secret is
+    checked, so after `pin_max_failures` wrong tries the number is locked (429) - even for the right secret -
+    until the lock runs out or a teacher/admin resets the PIN."""
+    lockout.begin_attempt(db, scope, phone)
     q = db.query(Student).filter(Student.phone == phone)
     if institute_id:
         q = q.filter(Student.institute_id == institute_id)
@@ -179,8 +228,10 @@ def _resolve_student(db: Session, phone: str, secret: str, hash_attr: str,
     hits = [s for s in q.all()
             if getattr(s, hash_attr) and verify_password(secret, getattr(s, hash_attr))]
     if not hits:
+        lockout.record_failure(db, scope, phone)
         raise HTTPException(status_code=401, detail="Wrong phone number or password" if hash_attr == "hashed_password"
                             else "Wrong phone number or PIN")
+    lockout.clear(db, scope, phone)  # right secret: forget the earlier wrong tries
     if len(hits) > 1:
         raise HTTPException(status_code=409, detail={
             "message": "More than one account uses this number and PIN. Pick yours.",
@@ -201,7 +252,7 @@ def student_login(payload: StudentLogin, db: Session = Depends(get_db)):
     number don't collide. If institute_id is omitted, the old single-query behaviour
     applies (first DB match wins), which is fine for single-institute deployments."""
     student = _resolve_student(db, payload.phone, payload.password, "hashed_password",
-                               payload.institute_id, payload.student_id)
+                               payload.institute_id, payload.student_id, lockout.STUDENT_LOGIN)
     token = create_access_token(student.id, role="student")
     return Token(access_token=token)
 
@@ -214,7 +265,7 @@ def parent_login(payload: ParentLogin, db: Session = Depends(get_db)):
     NOTE: student.phone is only unique within an institute (not globally) - provide
     institute_id in the payload to avoid cross-tenant collision (see student_login)."""
     student = _resolve_student(db, payload.student_phone, payload.pin, "parent_pin_hash",
-                               payload.institute_id, payload.student_id)
+                               payload.institute_id, payload.student_id, lockout.PARENT_PIN)
     token = create_access_token(student.id, role="parent")
     return Token(access_token=token)
 
@@ -224,15 +275,15 @@ def institute_login(payload: InstituteLogin, db: Session = Depends(get_db)):
     """Institute-admin login (owner_phone + Institute.hashed_password) - a separate
     credential from any Teacher row. If hashed_password is null, the owner's login
     hasn't been activated yet - see backend/scripts/set_institute_password.py."""
+    lockout.begin_attempt(db, lockout.INSTITUTE_LOGIN, payload.phone)  # counted BEFORE the check, per phone
     institute = db.query(Institute).filter(Institute.owner_phone == payload.phone).first()
     if not institute or not institute.hashed_password or not verify_password(payload.password, institute.hashed_password):
+        lockout.record_failure(db, lockout.INSTITUTE_LOGIN, payload.phone)
         raise HTTPException(status_code=401, detail="Wrong phone number or password")
+    lockout.clear(db, lockout.INSTITUTE_LOGIN, payload.phone)
     if not institute.phone_verified:
-        _send_otp(db, "institute_signup", institute.owner_phone, "signup_verification")
-        raise HTTPException(
-            status_code=403,
-            detail="Phone not verified yet. We've sent a new code - verify it to activate your account.",
-        )
+        reason = _send_otp(db, "institute_signup", institute.owner_phone, "signup_verification")
+        raise HTTPException(status_code=403, detail=_unverified_detail(reason))
     token = create_access_token(institute.id, role="institute_admin")
     return Token(access_token=token)
 
@@ -240,6 +291,7 @@ def institute_login(payload: InstituteLogin, db: Session = Depends(get_db)):
 def _teacher_to_profile(teacher: Teacher) -> TeacherProfile:
     return TeacherProfile(
         id=teacher.id, name=teacher.name, phone=teacher.phone, institute_id=teacher.institute_id,
+        institute_name=teacher.institute.name if teacher.institute else None,
         bio=teacher.bio, photo_url=teacher.photo_url, education=teacher.education, email=teacher.email,
         profile_completion_pct=_profile_completion_pct(teacher.bio, teacher.photo_url, teacher.education, teacher.email),
     )
@@ -321,11 +373,10 @@ def join_institute(
     subs.assert_can_add_teacher(db, subs.owner_for_institute(institute))
 
     teacher.institute_id = institute.id
-    teacher.is_owner = False  # joining an institute never grants ownership - only institute-signup does
     db.commit()
     db.refresh(teacher)
 
-    return TeacherProfile(id=teacher.id, name=teacher.name, phone=teacher.phone, institute_id=teacher.institute_id)
+    return _teacher_to_profile(teacher)
 
 
 @router.post("/change-password")
@@ -403,18 +454,66 @@ def _lookup_account(role: str, phone: str, institute_id: str | None, db: Session
     return None
 
 
-def _send_otp(db: Session, role: str, phone: str, purpose: str, institute_id: str | None = None) -> None:
+_log = logging.getLogger(__name__)
+_INDIAN_MOBILE = re.compile(r"^[6-9]\d{9}$")  # phones are stored as bare digits (schemas.normalize_phone)
+
+
+_NOT_INDIAN_TEXT = ("We can only send codes to Indian mobile numbers (10 digits, starting with 6, 7, 8 or 9). "
+                    "Check the number you typed.")
+_OTP_BLOCK_TEXT = {
+    "not_indian": _NOT_INDIAN_TEXT,
+    "cooldown": "A code was just sent to this number. Wait a minute before asking for another.",
+    "hourly_cap": "Too many codes have been requested for this number. Try again in an hour.",
+    "daily_cap": "We can't send codes right now. Try again later.",
+}
+
+
+def _require_sendable_number(phone: str) -> None:
+    """Refuse a number we will never send a code to BEFORE doing anything for it (no junk signup row, no fake
+    'code sent' screen). Says nothing about whether an account exists, so it is safe on every OTP endpoint."""
+    if settings.otp_indian_numbers_only and not _INDIAN_MOBILE.match(phone):
+        raise HTTPException(status_code=400, detail=_NOT_INDIAN_TEXT)
+
+
+def _otp_block_reason(db: Session, phone: str) -> str | None:
+    """Every code is a paid WhatsApp/SMS message, and several endpoints will happily send one to a phone
+    number the caller typed in (signup) - so this is the wallet guard. Returns why a code must NOT be sent,
+    or None when it may be:
+      - "not_indian": the number isn't an Indian mobile (OTP_INDIAN_NUMBERS_ONLY): no burning money on
+        international numbers;
+      - "cooldown": ANY code for this number was made in the last OTP_REQUEST_COOLDOWN_SECONDS, used up or not.
+        (The old check only looked at unused codes, so burning one with 5 wrong guesses bought an instant free resend.)
+      - "hourly_cap": this number already got OTP_MAX_PER_PHONE_PER_HOUR codes in the last hour (any role/purpose);
+      - "daily_cap": OTP_MAX_PER_DAY_TOTAL codes went out in the last 24h in total (a bounded bill, at the price
+        that a sustained attack can stop real users getting codes until it eases; a loud warning is logged).
+    Signup and login tell the person the reason (they typed the number themselves, nothing is revealed).
+    Password reset keeps one generic answer, since a cooldown there would reveal that an account exists."""
+    now = datetime.utcnow()
+    if settings.otp_indian_numbers_only and not _INDIAN_MOBILE.match(phone):
+        return "not_indian"
+    mine = db.query(OtpCode).filter(OtpCode.phone == phone)
+    if mine.filter(OtpCode.created_at >= now - timedelta(seconds=OTP_REQUEST_COOLDOWN_SECONDS)).first():
+        return "cooldown"
+    if settings.otp_max_per_phone_per_hour > 0 and \
+            mine.filter(OtpCode.created_at >= now - timedelta(hours=1)).count() >= settings.otp_max_per_phone_per_hour:
+        return "hourly_cap"
+    if settings.otp_max_per_day_total > 0:
+        today = db.query(func.count(OtpCode.id)).filter(OtpCode.created_at >= now - timedelta(hours=24)).scalar() or 0
+        if today >= settings.otp_max_per_day_total:
+            _log.warning("OTP daily ceiling (%s) reached: no more codes are being sent. Either a real spike or "
+                         "someone is abusing the signup / password-reset endpoints.", settings.otp_max_per_day_total)
+            return "daily_cap"
+    return None
+
+
+def _send_otp(db: Session, role: str, phone: str, purpose: str, institute_id: str | None = None) -> str | None:
     """Generates, hashes, stores, and sends a fresh OTP - shared by password-reset
-    request and both signup-verify flows. Silently no-ops under the cooldown window
-    (caller still returns its normal generic/pending response either way, so this
-    never leaks whether a cooldown was hit)."""
-    recent = db.query(OtpCode).filter(
-        OtpCode.role == role, OtpCode.phone == phone, OtpCode.purpose == purpose,
-        OtpCode.consumed_at.is_(None),
-        OtpCode.created_at >= datetime.utcnow() - timedelta(seconds=OTP_REQUEST_COOLDOWN_SECONDS),
-    ).first()
-    if recent:
-        return
+    request and both signup-verify flows. Does nothing when _otp_block_reason says no.
+    Returns None when a code went out, else the reason ("cooldown", "hourly_cap", ...) so signup and
+    login can say so; password reset ignores it and keeps its generic answer."""
+    reason = _otp_block_reason(db, phone)
+    if reason:
+        return reason
 
     code = f"{secrets.randbelow(1_000_000):06d}"  # secrets, not random - this gates account access
     db.add(OtpCode(
@@ -426,6 +525,7 @@ def _send_otp(db: Session, role: str, phone: str, purpose: str, institute_id: st
 
     msg = _OTP_MESSAGES[purpose].format(code=code, mins=OTP_TTL_MINUTES)
     notify(phone, msg, f"{purpose}_otp")
+    return None
 
 
 def _consume_otp(db: Session, role: str, phone: str, code: str, purpose: str) -> None:
@@ -456,7 +556,7 @@ def _consume_otp(db: Session, role: str, phone: str, code: str, purpose: str) ->
     db.commit()
 
 
-@router.post("/password-reset/request")
+@router.post("/password-reset/request", dependencies=_otp_limit)
 def request_password_reset(payload: PasswordResetRequest, db: Session = Depends(get_db)):
     """Sends a 6-digit OTP over WhatsApp (SMS fallback, same as every other
     notification in this app - see services/notify.py) to reset a forgotten password.
@@ -466,7 +566,9 @@ def request_password_reset(payload: PasswordResetRequest, db: Session = Depends(
     if payload.role not in ("teacher", "student", "institute_admin"):
         raise HTTPException(status_code=400, detail="Invalid role")
 
-    generic_response = {"message": "If that account exists, an OTP has been sent."}
+    _require_sendable_number(payload.phone)
+    generic_response = {"message": "If that account exists, a code has been sent. Nothing after a few minutes? "
+                                   "Wait a minute and try again, or ask your teacher or institute."}
     account = _lookup_account(payload.role, payload.phone, payload.institute_id, db)
     if not account:
         return generic_response
@@ -492,6 +594,10 @@ def confirm_password_reset(payload: PasswordResetConfirm, db: Session = Depends(
         raise HTTPException(status_code=404, detail="Account not found")
 
     account.hashed_password = hash_password(payload.new_password)
+    if payload.role == "student":
+        lockout.clear_student(db, account.phone)  # they proved ownership: lift any wrong-guess lock
+    else:
+        lockout.clear_staff(db, payload.phone)  # same for a teacher / institute owner locked out of login
     db.commit()
 
     token = create_access_token(account.id, role=payload.role)

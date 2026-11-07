@@ -33,3 +33,9 @@ def month_start_utc(now: datetime) -> datetime:
     """Start of the calendar month containing `now` in the display zone, as naive UTC."""
     local = to_local(now).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     return local.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def local_day_start_utc(d) -> datetime:
+    """Midnight at the start of local date `d` (a datetime.date), as naive UTC."""
+    local = datetime(d.year, d.month, d.day, tzinfo=_TZ)
+    return local.astimezone(timezone.utc).replace(tzinfo=None)

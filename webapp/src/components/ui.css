@@ -1,0 +1,40 @@
+/* Shared small UI pieces: password toggle, session notice, list skeleton, empty state. Prefix: ui- */
+.ui-pw { position: relative; }
+.ui-pw input { padding-right: 64px; }
+.ui-pw-toggle {
+  position: absolute; right: 0; top: 0; bottom: 0;
+  min-height: 0; padding: 0 12px;
+  background: transparent; color: var(--muted);
+  border: 0; border-left: 1px solid var(--paper-line);
+  font-size: 11px; font-family: var(--font-mono); letter-spacing: 0.06em;
+}
+.ui-pw-toggle:hover:not(:disabled) { transform: none; box-shadow: none; color: var(--ink); }
+
+.ui-notice {
+  border: 1px solid var(--paper-line); border-left: 3px solid var(--signal-red);
+  background: var(--surface); color: var(--ink);
+  font-size: 13px; padding: 8px 10px; margin: 0 0 8px;
+}
+
+.ui-skel-card { min-height: 64px; display: flex; flex-direction: column; justify-content: center; gap: 8px; }
+.ui-skel-line {
+  height: 12px; background: var(--paper-line); opacity: 0.55;
+  animation: ui-pulse 1.2s ease-in-out infinite;
+}
+.ui-skel-line.short { width: 40%; }
+.ui-skel-line.long { width: 70%; }
+@keyframes ui-pulse { 0%, 100% { opacity: 0.3; } 50% { opacity: 0.7; } }
+@media (prefers-reduced-motion: reduce) { .ui-skel-line { animation: none; opacity: 0.5; } }
+
+.ui-empty {
+  border: 1px dashed var(--paper-line); padding: 20px 16px; text-align: center;
+  color: var(--muted); font-size: 14px;
+}
+.ui-empty strong { display: block; color: var(--ink); font-weight: 600; margin-bottom: 4px; }
+.ui-empty .btn, .ui-empty a.btn { margin-top: 10px; display: inline-block; }
+
+.ui-confirm { margin: 8px 0 0; font-size: 13px; color: var(--ink); font-family: var(--font-mono); }
+
+.ui-error { border-style: solid; border-color: var(--paper-line); border-left: 3px solid var(--signal-red); text-align: left; }
+.ui-error span { display: block; color: var(--muted); font-size: 13px; }
+.ui-error .btn { margin-top: 10px; }

@@ -1,6 +1,10 @@
 import { useEffect, useState } from 'react';
-import { createMcqTest, createDocumentTest, uploadTestDocument, listTests, testAnalytics, listUngradedAttempts, gradeAttempt, listBatches, createBatch, QuestionIn, TestAttemptOut, BatchOut } from '../api/client';
+import LoadingScreen from '../components/LoadingScreen';
+import { useTeacherMode } from '../lib/teacherMode';
+import { createMcqTest, createDocumentTest, uploadTestDocument, listTests, deleteTest, testAnalytics, listUngradedAttempts, gradeAttempt, listBatches, createBatch, QuestionIn, TestAttemptOut, BatchOut } from '../api/client';
 import Layout from '../components/Layout';
+import { parseUtc } from '../lib/money';
+import { errDetail, errText, errStatus } from '../lib/errors';
 
 interface TestOut {
   id: string; title: string; test_type: string; duration_minutes: number;
@@ -14,6 +18,7 @@ const EMPTY_QUESTION = (): QuestionIn => ({
 const OPTS: ('a' | 'b' | 'c' | 'd')[] = ['a', 'b', 'c', 'd'];
 
 export default function CreateTest() {
+  const { institute } = useTeacherMode(); // institute teacher: a test must go to one of their assigned batches; no batch creation
   const [mode, setMode] = useState<'mcq' | 'document'>('mcq');
   const [tests, setTests] = useState<TestOut[]>([]);
   const [saving, setSaving] = useState(false);
@@ -56,6 +61,28 @@ export default function CreateTest() {
   const [publishError, setPublishError] = useState<Record<string, string>>({});
 
   function refresh() { listTests().then(setTests); }
+  const [listNotice, setListNotice] = useState('');
+  const [listError, setListError] = useState('');
+
+  async function handleDeleteTest(t: TestOut) {
+    if (!confirm(`Delete test "${t.title}"? This can't be undone.`)) return;
+    setListError(''); setListNotice('');
+    try {
+      await deleteTest(t.id);
+    } catch (err) {
+      const d = errDetail(err);
+      if (errStatus(err) === 409 && d) {
+        // students already attempted it: a deliberate second confirmation, with the count from the server
+        if (!confirm(`${d}\n\nDelete it anyway?`)) return;
+        try { await deleteTest(t.id, true); }
+        catch (e2) { setListError(errText(e2, 'Could not delete test')); return; }
+      } else { setListError(d ?? 'Could not delete test'); return; }
+    }
+    if (openAnalyticsFor === t.id) setOpenAnalyticsFor(null);
+    if (openGradingFor === t.id) setOpenGradingFor(null);
+    setListNotice(`Deleted "${t.title}".`);
+    refresh();
+  }
   useEffect(refresh, []);
   useEffect(() => { listBatches().then(setBatches); }, []);
 
@@ -67,8 +94,8 @@ export default function CreateTest() {
       if (applyTo === 'mcq') setBatchId(b.id); else setDocBatchId(b.id);
       setNewBatchName('');
       setShowNewBatch(false);
-    } catch (err: any) {
-      setError(err?.response?.data?.detail || 'Could not create batch');
+    } catch (err) {
+      setError(errText(err, 'Could not create batch'));
     }
   }
 
@@ -86,6 +113,7 @@ export default function CreateTest() {
     e.preventDefault();
     setError(''); setInfo('');
     if (questions.length === 0) { setError('Add at least one question'); return; }
+    if (institute && !batchId) { setError('Pick one of your batches for this test'); return; }
     const invalid = questions.findIndex(
       (q) => !q.text.trim() || !q.option_a.trim() || !q.option_b.trim() || !q.option_c.trim() || !q.option_d.trim()
     );
@@ -96,8 +124,8 @@ export default function CreateTest() {
       setInfo(`Created — ${res.questions_created} question(s) saved.`);
       setTitle(''); setBatchId(''); setQuestions([EMPTY_QUESTION()]);
       refresh();
-    } catch (err: any) {
-      setError(err?.response?.data?.detail || 'Could not create test');
+    } catch (err) {
+      setError(errText(err, 'Could not create test'));
     } finally {
       setSaving(false);
     }
@@ -106,6 +134,7 @@ export default function CreateTest() {
   async function handleDocSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!file) { setError('Choose a file first'); return; }
+    if (institute && !docBatchId) { setError('Pick one of your batches for this test'); return; }
     setError(''); setInfo(''); setSaving(true);
     try {
       const uploaded = await uploadTestDocument(file);
@@ -113,8 +142,8 @@ export default function CreateTest() {
       setInfo('Created.');
       setDocTitle(''); setDocBatchId(''); setFile(null);
       refresh();
-    } catch (err: any) {
-      setError(err?.response?.data?.detail || 'Could not create test');
+    } catch (err) {
+      setError(errText(err, 'Could not create test'));
     } finally {
       setSaving(false);
     }
@@ -125,8 +154,8 @@ export default function CreateTest() {
     setOpenAnalyticsFor(testId); setAnalytics(null); setAnalyticsError(''); setAnalyticsLoading(true);
     try {
       setAnalytics(await testAnalytics(testId));
-    } catch (err: any) {
-      setAnalyticsError(err?.response?.data?.detail || 'Could not load analytics');
+    } catch (err) {
+      setAnalyticsError(errText(err, 'Could not load analytics'));
     } finally {
       setAnalyticsLoading(false);
     }
@@ -139,8 +168,8 @@ export default function CreateTest() {
       const attempts = await listUngradedAttempts(testId);
       setUngraded(attempts);
       setGradeInputs(Object.fromEntries(attempts.map((a) => [a.id, { score: '', max_score: '' }])));
-    } catch (err: any) {
-      setGradingError(err?.response?.data?.detail || 'Could not load submissions');
+    } catch (err) {
+      setGradingError(errText(err, 'Could not load submissions'));
     } finally {
       setGradingLoading(false);
     }
@@ -165,8 +194,8 @@ export default function CreateTest() {
       // Graded attempts drop off the "ungraded" worklist - the parent/student already
       // got their WhatsApp ping from the backend, nothing more to show here.
       setUngraded((list) => list.filter((a) => a.id !== attemptId));
-    } catch (err: any) {
-      setPublishError((e) => ({ ...e, [attemptId]: err?.response?.data?.detail || 'Could not publish grade' }));
+    } catch (err) {
+      setPublishError((e) => ({ ...e, [attemptId]: errText(err, 'Could not publish grade') }));
     } finally {
       setPublishingId(null);
     }
@@ -190,15 +219,15 @@ export default function CreateTest() {
               <input type="number" min={1} value={duration} onChange={(e) => setDuration(+e.target.value)} />
             </div>
             <div style={{ flex: 1 }}>
-              <label>Batch (optional — leave blank for all students)</label>
+              <label>{institute ? 'Batch' : 'Batch (optional — leave blank for all students)'}</label>
               <div className="hstack" style={{ alignItems: 'center' }}>
                 <select value={batchId} onChange={(e) => setBatchId(e.target.value)} style={{ flex: 1 }}>
-                  <option value="">All students</option>
+                  <option value="">{institute ? 'Select a batch…' : 'All students'}</option>
                   {batches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
                 </select>
-                <button type="button" className="btn-ghost btn-sm" onClick={() => setShowNewBatch((v) => !v)}>+ New</button>
+                {!institute && <button type="button" className="btn-ghost btn-sm" onClick={() => setShowNewBatch((v) => !v)}>+ New</button>}
               </div>
-              {showNewBatch && (
+              {!institute && showNewBatch && (
                 <div className="hstack" style={{ marginTop: 6 }}>
                   <input placeholder="e.g. Class 10A" value={newBatchName} onChange={(e) => setNewBatchName(e.target.value)} />
                   <button type="button" className="btn-sm" onClick={() => handleCreateBatch('mcq')}>Create</button>
@@ -268,15 +297,15 @@ export default function CreateTest() {
               <input type="number" min={1} value={docDuration} onChange={(e) => setDocDuration(+e.target.value)} />
             </div>
             <div style={{ flex: 1 }}>
-              <label>Batch (optional)</label>
+              <label>{institute ? 'Batch' : 'Batch (optional)'}</label>
               <div className="hstack" style={{ alignItems: 'center' }}>
                 <select value={docBatchId} onChange={(e) => setDocBatchId(e.target.value)} style={{ flex: 1 }}>
-                  <option value="">All students</option>
+                  <option value="">{institute ? 'Select a batch…' : 'All students'}</option>
                   {batches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
                 </select>
-                <button type="button" className="btn-ghost btn-sm" onClick={() => setShowNewBatch((v) => !v)}>+ New</button>
+                {!institute && <button type="button" className="btn-ghost btn-sm" onClick={() => setShowNewBatch((v) => !v)}>+ New</button>}
               </div>
-              {showNewBatch && (
+              {!institute && showNewBatch && (
                 <div className="hstack" style={{ marginTop: 6 }}>
                   <input placeholder="e.g. Class 10A" value={newBatchName} onChange={(e) => setNewBatchName(e.target.value)} />
                   <button type="button" className="btn-sm" onClick={() => handleCreateBatch('document')}>Create</button>
@@ -295,6 +324,8 @@ export default function CreateTest() {
       )}
 
       <h2>Existing tests</h2>
+      {listNotice && <p className="ok" role="status">{listNotice}</p>}
+      {listError && <p className="error" role="alert">{listError}</p>}
       {tests.length === 0 ? (
         <p className="empty">No tests created yet.</p>
       ) : (
@@ -320,11 +351,12 @@ export default function CreateTest() {
                     {openGradingFor === t.id ? 'Hide grading' : 'Grade submissions'}
                   </button>
                 )}
+                <button className="btn-ghost btn-sm" onClick={() => handleDeleteTest(t)}>Delete</button>
               </div>
             </div>
             {openAnalyticsFor === t.id && (
               <div className="card stack" style={{ marginTop: -4 }}>
-                {analyticsLoading && <p style={{ margin: 0 }}>Loading…</p>}
+                {analyticsLoading && <LoadingScreen inline messages={['Crunching the results…']} />}
                 {analyticsError && <p className="error">{analyticsError}</p>}
                 {analytics && !analyticsLoading && (
                   <>
@@ -350,7 +382,7 @@ export default function CreateTest() {
             )}
             {openGradingFor === t.id && (
               <div className="card stack" style={{ marginTop: -4 }}>
-                {gradingLoading && <p style={{ margin: 0 }}>Loading…</p>}
+                {gradingLoading && <LoadingScreen inline messages={['Fetching submissions…']} />}
                 {gradingError && <p className="error">{gradingError}</p>}
                 {!gradingLoading && !gradingError && ungraded.length === 0 && (
                   <p className="empty">Nothing waiting to be graded — every submission's marked.</p>
@@ -358,7 +390,7 @@ export default function CreateTest() {
                 {!gradingLoading && ungraded.map((a) => (
                   <div key={a.id} className="card stack" style={{ marginBottom: 8 }}>
                     <div className="row">
-                      <span>Submitted {new Date(a.submitted_at as string).toLocaleString()}</span>
+                      <span>Submitted {parseUtc(a.submitted_at as string).toLocaleString()}</span>
                       {a.is_flagged && <span className="badge badge-muted">Flagged ×{a.flag_count}</span>}
                     </div>
                     <div className="hstack" style={{ alignItems: 'center', gap: 8 }}>

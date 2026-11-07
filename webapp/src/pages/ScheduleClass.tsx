@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react';
+import { useTeacherMode } from '../lib/teacherMode';
 import { scheduleClass, listClasses, cancelClass, rescheduleClass, listBatches, createBatch, toLocalInput, BatchOut } from '../api/client';
 import Layout from '../components/Layout';
+import { parseUtc } from '../lib/money';
+import { errText } from '../lib/errors';
 
 interface ClassSession {
   id: string;
@@ -13,6 +16,7 @@ interface ClassSession {
 }
 
 export default function ScheduleClass() {
+  const { institute } = useTeacherMode(); // institute teacher: only assigned batches, cannot create batches
   const [batches, setBatches] = useState<BatchOut[]>([]);
   const [batchId, setBatchId] = useState('');
   const [showNewBatch, setShowNewBatch] = useState(false);
@@ -49,8 +53,8 @@ export default function ScheduleClass() {
       setBatchId(b.id);
       setNewBatchName('');
       setShowNewBatch(false);
-    } catch (err: any) {
-      setError(err?.response?.data?.detail || 'Could not create batch');
+    } catch (err) {
+      setError(errText(err, 'Could not create batch'));
     }
   }
 
@@ -73,9 +77,8 @@ export default function ScheduleClass() {
       });
       setSubject(''); setStartTime(''); setEndTime('');
       refresh();
-    } catch (err: any) {
-      const d = err?.response?.data?.detail;
-      setError(typeof d === 'string' ? d : Array.isArray(d) ? d.map((x: any) => x.msg).join('; ') : 'Could not schedule class');
+    } catch (err) {
+      setError(errText(err, 'Could not schedule class'));
     } finally {
       setSaving(false);
     }
@@ -84,9 +87,8 @@ export default function ScheduleClass() {
   async function handleCancel(cls: ClassSession) {
     const reason = window.prompt(`Cancel ${cls.subject} for ${cls.batch_name}? Reason (optional):`);
     if (reason === null) return; // they hit cancel on the prompt itself
-    try { await cancelClass(cls.id, reason || undefined); } catch (err: any) {
-      const d = err?.response?.data?.detail;
-      setError(typeof d === 'string' ? d : 'Could not cancel');
+    try { await cancelClass(cls.id, reason || undefined); } catch (err) {
+      setError(errText(err, 'Could not cancel'));
     }
     refresh();
   }
@@ -107,9 +109,8 @@ export default function ScheduleClass() {
       });
       setReschedulingId(null);
       refresh();
-    } catch (err: any) {
-      const d = err?.response?.data?.detail;
-      setError(typeof d === 'string' ? d : 'Could not reschedule');
+    } catch (err) {
+      setError(errText(err, 'Could not reschedule'));
     }
   }
 
@@ -122,19 +123,23 @@ export default function ScheduleClass() {
         <div>
           <label>Batch</label>
           {batches.length === 0 && !showNewBatch ? (
-            <p style={{ margin: '4px 0' }}>
-              No batches yet. <button type="button" className="btn-ghost btn-sm" onClick={() => setShowNewBatch(true)}>Create one</button>
-            </p>
+            institute ? (
+              <p style={{ margin: '4px 0' }}>No batches assigned to you yet. Ask your institute admin to assign you a batch.</p>
+            ) : (
+              <p style={{ margin: '4px 0' }}>
+                No batches yet. <button type="button" className="btn-ghost btn-sm" onClick={() => setShowNewBatch(true)}>Create one</button>
+              </p>
+            )
           ) : (
             <div className="hstack" style={{ alignItems: 'center' }}>
               <select value={batchId} onChange={(e) => setBatchId(e.target.value)}>
                 <option value="">Select a batch…</option>
                 {batches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
               </select>
-              <button type="button" className="btn-ghost btn-sm" onClick={() => setShowNewBatch((v) => !v)}>+ New batch</button>
+              {!institute && <button type="button" className="btn-ghost btn-sm" onClick={() => setShowNewBatch((v) => !v)}>+ New batch</button>}
             </div>
           )}
-          {showNewBatch && (
+          {!institute && showNewBatch && (
             <div className="hstack" style={{ marginTop: 6 }}>
               <input placeholder="e.g. Class 10 - Batch A" value={newBatchName} onChange={(e) => setNewBatchName(e.target.value)} />
               <button type="button" className="btn-sm" onClick={handleCreateBatch}>Create</button>
@@ -167,7 +172,7 @@ export default function ScheduleClass() {
               <div className="row">
                 <div>
                   <strong>{cls.subject}</strong> — {cls.batch_name}
-                  <p style={{ margin: '2px 0 0' }}>{new Date(cls.start_time).toLocaleString()}</p>
+                  <p style={{ margin: '2px 0 0' }}>{parseUtc(cls.start_time).toLocaleString()}</p>
                 </div>
                 <div className="hstack">
                   <button className="btn-ghost btn-sm" onClick={() => openReschedule(cls)}>Reschedule</button>

@@ -1,11 +1,12 @@
 import re
 from datetime import datetime, timezone
-from typing import Annotated, Optional, List
+from typing import Annotated, Literal, Optional, List
 from pydantic import (
     AfterValidator, BaseModel, Field, PlainSerializer, StringConstraints, field_validator, model_validator,
 )
 
 from .batch_utils import normalize_batch
+from .services.storage import signed_url, stored_ref
 
 
 # ---------- Shared field types ----------
@@ -49,6 +50,9 @@ Phone = Annotated[str, AfterValidator(normalize_phone)]
 NameStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 SubjectStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 PinStr = Annotated[str, StringConstraints(min_length=4, max_length=128)]
+# A stored upload reference ('/uploads/<uuid>.jpg') is turned into an expiring signed link when it leaves the
+# API as JSON; external links and empty values pass through. See services/storage.py.
+UploadUrlOut = Annotated[Optional[str], PlainSerializer(signed_url, return_type=Optional[str], when_used="json")]
 
 
 # ---------- Auth ----------
@@ -135,8 +139,9 @@ class TeacherProfile(BaseModel):
     name: str
     phone: str
     institute_id: Optional[str] = None
+    institute_name: Optional[str] = None  # set for an institute teacher; drives the role-aware UI
     bio: Optional[str] = None
-    photo_url: Optional[str] = None
+    photo_url: UploadUrlOut = None
     education: Optional[str] = None
     email: Optional[str] = None
     profile_completion_pct: float = 0.0
@@ -187,6 +192,11 @@ class PasswordResetConfirm(BaseModel):
             raise ValueError("New password must be at least 8 characters")
 
 
+class SignupResend(BaseModel):
+    role: str  # "teacher" or "institute_admin"
+    phone: Phone
+
+
 class SignupPending(BaseModel):
     """Response for teacher-signup/institute-signup while phone verification is still
     outstanding - deliberately NOT a Token, so a self-signup can't skip verification
@@ -194,6 +204,7 @@ class SignupPending(BaseModel):
     unlocks a Token."""
     phone: str
     message: str = "Verification code sent. Confirm it to activate your account."
+    sent: bool = True  # False = no NEW code went out (resend cooldown / cap); `message` says why
 
 
 class PostSignupVerify(BaseModel):
@@ -306,7 +317,7 @@ class StudentOut(BaseModel):
     has_login: bool  # true if hashed_password is set - lets the frontend show "activate login" vs not
     has_parent_login: bool = False  # true if parent_pin_hash is set
     bio: Optional[str] = None
-    photo_url: Optional[str] = None
+    photo_url: UploadUrlOut = None
     email: Optional[str] = None
     profile_completion_pct: Optional[float] = None  # only populated on the student's
     # own self-view (GET /students/me) - left None on a teacher's roster listing,
@@ -320,6 +331,20 @@ class StudentProfileUpdate(BaseModel):
     name: Optional[str] = None
     bio: Optional[str] = None
     email: Optional[str] = None
+
+
+class InstituteStudentUpdate(BaseModel):
+    """Admin edit of a student (PATCH /institute/students/{id}). Only fields that are SENT change;
+    sending parent_phone or batch_id as null clears them."""
+    name: Optional[NameStr] = None
+    phone: Optional[Phone] = None
+    parent_phone: Optional[Phone] = None
+    batch_id: Optional[str] = None
+
+
+# Teacher-side edit uses the same partial-update shape as the admin edit; the ROUTE decides which
+# fields a given teacher may actually change (institute teachers: name + parent_phone only).
+StudentUpdate = InstituteStudentUpdate
 
 
 class SetStudentPassword(BaseModel):
@@ -358,6 +383,13 @@ class StudentBulkImportResult(BaseModel):
 class AttendanceMarkOne(BaseModel):
     student_id: str
     present: bool
+    late: bool = False  # present but late; only valid together with present=True
+
+    @model_validator(mode="after")
+    def _late_means_present(self):
+        if self.late and not self.present:
+            raise ValueError("A student marked late has to be present")
+        return self
 
 
 class AttendanceMarkBulk(BaseModel):
@@ -370,6 +402,7 @@ class AttendanceOut(BaseModel):
     class_session_id: str
     student_id: str
     present: bool
+    late: bool = False
     marked_at: UtcOut
 
     class Config:
@@ -379,8 +412,17 @@ class AttendanceOut(BaseModel):
 class AttendanceSummary(BaseModel):
     student_id: str
     total_classes: int
-    present_count: int
+    present_count: int  # includes late students: late counts as present
     attendance_pct: float
+    late_count: int = 0  # of present_count, how many arrived late
+
+
+class AttendanceMonth(BaseModel):
+    month: str  # "YYYY-MM" in the display time zone
+    on_time: int
+    late: int
+    absent: int
+    total: int
 
 
 class StudentAttendanceRow(BaseModel):
@@ -401,8 +443,9 @@ class BatchAttendanceAnalytics(BaseModel):
 
 # ---------- Uploads ----------
 class UploadOut(BaseModel):
-    url: str
+    url: str  # the plain reference to STORE (e.g. as a test's document_url); never opens the file by itself
     filename: str
+    signed_url: Optional[str] = None  # an expiring link that does open it: use this to show the file right now
 
 
 # ---------- Classes ----------
@@ -419,6 +462,12 @@ class ClassCreate(_TimeRange):
     subject: SubjectStr
     start_time: UtcIn
     end_time: UtcIn
+
+
+class InstituteClassCreate(ClassCreate):
+    """The institute admin schedules a class (audit item 8). teacher_id is optional; when given it must be a
+    teacher of this institute who is assigned to the batch (otherwise they could not see or mark the class)."""
+    teacher_id: Optional[str] = None
 
 
 class ClassCancel(BaseModel):
@@ -442,6 +491,47 @@ class ClassOut(BaseModel):
 
     class Config:
         from_attributes = True
+
+# ---- institute admin: timetable, class-level attendance, tests list (gap audit B5) ----
+class InstituteClassRow(BaseModel):
+    id: str
+    batch_id: str
+    batch_name: str
+    subject: str
+    teacher_id: Optional[str] = None
+    teacher_name: Optional[str] = None
+    start_time: UtcOut
+    end_time: UtcOut
+    status: str            # scheduled | completed | cancelled  (completed is derived, as everywhere)
+    cancel_reason: Optional[str] = None
+    student_count: int     # students in the batch now
+    present_count: int     # present, late included
+    late_count: int        # the late subset of present_count
+    absent_count: int
+    unmarked_count: int    # roster students with no mark yet
+
+
+class ClassAttendanceStudent(BaseModel):
+    student_id: str
+    name: str
+    status: str            # present | late | absent | unmarked
+
+
+class InstituteClassAttendance(BaseModel):
+    session: InstituteClassRow
+    students: List[ClassAttendanceStudent]
+
+
+class InstituteTestRow(BaseModel):
+    id: str
+    title: str
+    test_type: str
+    duration_minutes: int
+    batch_id: Optional[str] = None
+    batch_name: Optional[str] = None
+    teacher_name: Optional[str] = None
+    question_count: int
+    attempt_count: int
 
 
 # ---------- Tests ----------
@@ -483,7 +573,7 @@ class TestCreateDocument(BaseModel):
         # student's iframe.
         if not (v.startswith("/uploads/") or re.match(r"^https?://", v, re.I)):
             raise ValueError("document_url must be an uploaded file or an http(s) link")
-        return v
+        return stored_ref(v)  # keep the plain reference: a pasted signed link would stop working within the hour
     batch_id: Optional[str] = None  # None = visible to all students in the institute/roster; set to restrict to one batch
 
 
@@ -562,7 +652,7 @@ class InstituteOut(BaseModel):
     plan: str
     created_at: datetime
     bio: Optional[str] = None
-    photo_url: Optional[str] = None
+    photo_url: UploadUrlOut = None
     email: Optional[str] = None
     profile_completion_pct: float = 0.0
 
@@ -582,9 +672,8 @@ class TeacherCreate(BaseModel):
     name: NameStr
     phone: Phone
     password: str  # initial password the owner sets for this teacher to log in with
-    is_owner: bool = False
-    batch_ids: List[str] = []  # ignored if is_owner=True (owners aren't batch-scoped) -
-    # must reference existing Batch rows, create them first via POST /batches
+    batch_ids: List[str] = []  # the batches this teacher may see/teach; must reference existing
+    # Batch rows. (is_owner was removed in the roles plan - a stray is_owner in a payload is ignored.)
 
 
 class TeacherJoinInstitute(BaseModel):
@@ -606,7 +695,6 @@ class TeacherOut(BaseModel):
     id: str
     name: str
     phone: str
-    is_owner: bool
     batches: List[BatchOut] = []  # id+name pairs, not bare strings - the frontend
     # needs the id for the batch-assignment picker, not just a label to display
 
@@ -829,6 +917,9 @@ class SellerOut(BaseModel):
 
 class UpgradeRequest(BaseModel):
     plan: str  # the higher plan to move to now; the billing cycle stays as it is
+    # The total (paise, GST included) the customer was shown in the quote. When sent, POST /billing/upgrade
+    # refuses with 409 if the live price differs (e.g. a day rolled over), so nobody pays an unseen amount.
+    expected_total_paise: Optional[int] = None
 
 
 class UpgradeQuote(BaseModel):
@@ -868,3 +959,242 @@ class VerifySubscription(BaseModel):
     razorpay_payment_id: str
     razorpay_subscription_id: str
     razorpay_signature: str
+
+
+# ---------- Announcements and parent requests (migration 0020) ----------
+_Trimmed = Annotated[str, StringConstraints(strip_whitespace=True)]
+
+
+class AnnouncementCreate(BaseModel):
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+    body: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+    batch_id: Optional[str] = None  # None = every batch
+    priority: Literal["normal", "important"] = "normal"  # important = also to phones (if the account's switch is on)
+
+
+class AnnouncementOut(BaseModel):
+    id: str
+    title: str
+    body: str
+    batch_id: Optional[str] = None
+    batch_name: Optional[str] = None  # None = for everyone
+    author_name: Optional[str] = None
+    from_admin: bool = False  # written by the institute admin (no teacher author); teachers can read but not delete these
+    priority: str = "normal"
+    created_at: UtcOut
+
+
+class ParentRequestCreate(BaseModel):
+    kind: Literal["message", "ptm"]
+    subject: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)]] = None
+    body: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1500)]
+    preferred_time: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)]] = None
+
+
+class ParentRequestOut(BaseModel):
+    """What the parent sees about their own request."""
+    id: str
+    kind: str
+    subject: Optional[str] = None
+    body: str
+    preferred_time: Optional[str] = None
+    status: str  # new | seen | resolved
+    reply: Optional[str] = None
+    replied_at: Optional[UtcOut] = None
+    created_at: UtcOut
+
+
+class TeacherParentRequestOut(ParentRequestOut):
+    student_id: str
+    student_name: str
+    batch_name: Optional[str] = None
+
+
+class ParentRequestUpdate(BaseModel):
+    status: Optional[Literal["new", "seen", "resolved"]] = None
+    reply: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=1500)]] = None
+
+class OverviewClass(BaseModel):
+    id: str
+    batch_name: str
+    subject: str
+    start_time: UtcOut
+    end_time: UtcOut
+    is_live: bool = False
+
+
+class OverviewMonth(BaseModel):
+    month: str  # "YYYY-MM" in the display time zone
+    attendance_pct: Optional[float] = None  # None = no class marked that month
+    test_avg_pct: Optional[float] = None  # None = no graded attempt that month
+
+
+class OverviewBatch(BaseModel):
+    name: str
+    students: int
+
+
+class OverviewActivity(BaseModel):
+    kind: str  # student | fee | notice | attendance
+    text: str
+    at: UtcOut
+
+
+class InstituteOverview(BaseModel):
+    students: int
+    teachers: int
+    batches: int
+    fees_collected_ytd_paise: int
+    fees_pending_paise: int
+    overdue_fees: int
+    upcoming_classes: List[OverviewClass]
+    trend: List[OverviewMonth]
+    batch_breakdown: List[OverviewBatch]
+    unassigned_students: int
+    recent_activity: List[OverviewActivity]
+
+
+# ---------------- roles plan step 3: institute-admin oversight ----------------
+class TeacherActivity(BaseModel):
+    id: str
+    name: str
+    phone: str
+    batches: List[BatchOut] = []
+    classes_taught: int = 0        # not cancelled, already ended, inside the window
+    classes_cancelled: int = 0
+    classes_upcoming: int = 0      # not cancelled, not yet ended (any date ahead)
+    classes_unmarked: int = 0      # taught in the window but no attendance recorded at all
+    attendance_sessions_marked: int = 0
+    attendance_marks: int = 0
+    tests_created: int = 0         # all-time: Test rows carry no created_at
+    parent_replies: int = 0
+
+
+class TeacherActivityOut(BaseModel):
+    days: int
+    teachers: List[TeacherActivity]
+
+
+class AdminParentRequestOut(TeacherParentRequestOut):
+    batch_teachers: List[str] = []   # names of teachers assigned to the student's batch
+    unassigned: bool = False         # nobody is assigned to that batch (or the student has none)
+    replied_by: Optional[str] = None  # the TEACHER's name when a teacher answered; None for an admin reply
+
+
+class AdminParentRequestPage(BaseModel):
+    items: List[AdminParentRequestOut]
+    total: int     # matching rows across all pages (follows the status filter)
+    limit: int
+    offset: int
+
+
+# ---------------- roles plan step 4: super-admin directory ----------------
+class AdminDirTeacher(BaseModel):
+    id: str
+    name: str
+    phone: str
+    batches: List[str] = []
+
+
+class AdminSubInfo(BaseModel):
+    """C11: an account's subscription to US, as the platform admin sees it (no Razorpay ids)."""
+    subscription_id: str
+    plan: str
+    billing_cycle: Optional[str] = None
+    status: str
+    access_state: str
+    current_period_end: Optional[UtcOut] = None
+    cancel_at_period_end: bool = False
+    admin_banned: bool = False
+
+
+class AdminStudentFees(BaseModel):
+    """C11: the fee position of an account's STUDENTS (integer paise). collected = money actually received
+    (paid ledger rows less refunds); outstanding = what is still owed on unpaid fees; overdue = unpaid and past due."""
+    billed_paise: int = 0
+    collected_paise: int = 0
+    outstanding_paise: int = 0
+    unpaid_count: int = 0
+    overdue_count: int = 0
+
+
+class AdminInstituteRow(BaseModel):
+    id: str
+    name: str
+    owner_phone: str
+    student_count: int
+    teacher_count: int
+    teachers: List[AdminDirTeacher] = []
+    phone_alerts_enabled: bool = False
+    subscription: Optional[AdminSubInfo] = None
+    paid_to_wandor: AdminMoney = AdminMoney(base_paise=0, gst_paise=0)
+    student_fees: AdminStudentFees = AdminStudentFees()
+
+
+class AdminFreelancerRow(BaseModel):
+    id: str
+    name: str
+    phone: str
+    student_count: int
+    phone_alerts_enabled: bool = False
+    subscription: Optional[AdminSubInfo] = None
+    paid_to_wandor: AdminMoney = AdminMoney(base_paise=0, gst_paise=0)
+    student_fees: AdminStudentFees = AdminStudentFees()
+
+
+class NotificationOut(BaseModel):
+    id: str
+    kind: str
+    title: str
+    body: Optional[str] = None
+    link: Optional[str] = None
+    created_at: datetime
+    is_read: bool
+
+
+class NotificationList(BaseModel):
+    items: List[NotificationOut]
+    unread_count: int
+
+
+class UnreadCount(BaseModel):
+    unread_count: int
+
+
+# ---------- B6 messaging (migration 0024) ----------
+class PhoneAlertsSet(BaseModel):
+    enabled: bool
+
+
+class PhoneAlertsOut(BaseModel):
+    id: str
+    phone_alerts_enabled: bool
+
+
+class PhoneAlertsState(BaseModel):
+    enabled: bool
+
+
+class ParentMessageCreate(BaseModel):
+    student_id: str
+    body: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1500)]
+
+
+class StudentMessageCreate(BaseModel):
+    """A teacher writes to ONE student (audit item 7)."""
+    student_id: str
+    body: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1500)]
+
+
+class StudentInquiryCreate(BaseModel):
+    body: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+
+
+class DirectMessageOut(BaseModel):
+    id: str
+    student_id: str
+    body: str
+    created_at: UtcOut
+    from_name: Optional[str] = None  # teacher's name (to_parent); None for a student's inquiry
+    student_name: Optional[str] = None
+    batch_name: Optional[str] = None

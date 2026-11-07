@@ -216,6 +216,17 @@ def apply_paid(db: Session, up: PlanUpgrade, payment_id: str, paid_paise: int,
 
 
 # ---------- the next renewal's price (talks to Razorpay: call AFTER the commit) ----------
+def _edit_was_refused(exc: Exception) -> bool:
+    """True only when Razorpay ANSWERED and said no to editing this subscription (a 4xx BadRequestError, or text
+    saying it cannot be updated / is a UPI mandate). A timeout, 5xx or rate limit is NOT a refusal: the edit may
+    even have gone through with the reply lost, so ending the subscription on those would cancel a customer who
+    just paid. The exact UPI wording still has to be confirmed in the Phase 5 test-mode run (HANDOFF)."""
+    if type(exc).__name__ == "BadRequestError":
+        return True
+    text = str(exc).lower()
+    return "upi" in text or "cannot be updated" in text or "can not be updated" in text
+
+
 def switch_renewal(db: Session, client, upgrade_id: str) -> None:
     """Make the NEXT renewal charge the new plan's price. Best effort and never raises: the
     upgrade is already paid for and committed, and a webhook calling this must still answer 200.
@@ -234,8 +245,15 @@ def switch_renewal(db: Session, client, upgrade_id: str) -> None:
             client.subscription.edit(sub.razorpay_subscription_id, {
                 "plan_id": rz_plan, "schedule_change_at": "cycle_end", "customer_notify": 1})
             up.renewal = "scheduled"
-        except Exception:
-            # Typically a UPI subscription, which Razorpay will not edit. Fall back to ending the
+        except Exception as edit_exc:
+            if not _edit_was_refused(edit_exc):
+                # Transient trouble (timeout / 5xx / rate limit). Leave `renewal` unset so the next webhook
+                # redelivery retries; do NOT cancel anything here.
+                logger.warning("UPGRADE_RENEWAL_RETRY subscription=%s upgrade=%s: %s",
+                               sub.razorpay_subscription_id, up.id, edit_exc)
+                db.rollback()
+                return
+            # A UPI subscription, which Razorpay will not edit. Fall back to ending the
             # old subscription at period end; the customer subscribes again to the new plan.
             try:
                 client.subscription.cancel(sub.razorpay_subscription_id, {"cancel_at_cycle_end": 1})

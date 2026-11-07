@@ -1,0 +1,85 @@
+/* Student dashboard design, ported from Wandor-Student-Dashboard.html. Reuses the td-* hero / next-class /
+   panel / activity styles from teacher-dash.css (identical in the design); st-* are the parts unique to it.
+   Scoped to body.dash like everything else. */
+body.dash .st { font-family: var(--td-sans); color: var(--td-ink); }
+body.dash .st h1, body.dash .st h2 { font-family: var(--td-serif); }
+body.dash .st-section { scroll-margin-top: 76px; }
+.st .td-hero { min-height: 195px; }
+
+/* metrics: round icon, optional pay button */
+.st-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 13px; margin: 16px 0; }
+.st-metric { background: var(--td-card); border: 1px solid var(--td-line); border-radius: 15px; padding: 16px 17px; display: flex; align-items: center; gap: 12px; min-width: 0; box-shadow: var(--td-shadow); }
+.st-metric-icon { width: 42px; height: 42px; border-radius: 50%; background: var(--td-red-soft); color: var(--td-red); display: grid; place-items: center; flex: none; font-size: 19px; }
+.st-metric-label { color: var(--td-muted); font-size: 11px; white-space: nowrap; }
+.st-metric-value { font: 600 26px/1.2 var(--td-serif); margin-top: 4px; white-space: nowrap; }
+.st-pay-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.st-pay-btn { border: 1px solid var(--td-red); background: transparent; color: var(--td-red); padding: 6px 10px; border-radius: 8px; font: 700 10px var(--td-sans); cursor: pointer; min-height: 0; text-transform: none; letter-spacing: 0; box-shadow: none; text-decoration: none; }
+.st-pay-btn:hover { background: var(--td-red-soft); text-decoration: none; }
+
+.st-grid { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(280px, .95fr); gap: 15px; }
+.st .td-next { min-height: 240px; }
+
+/* upcoming tests */
+.st-tests { background: var(--td-card); border: 1px solid var(--td-line); border-radius: 17px; padding: 19px; box-shadow: var(--td-shadow); min-width: 0; }
+body.dash .st-tests h2 { font: 600 19px var(--td-serif); margin: 0; }
+.st-list { display: grid; gap: 9px; }
+.st-test { display: grid; grid-template-columns: 55px 1fr 16px; gap: 11px; align-items: center; background: var(--td-card-2); padding: 10px; border-radius: 12px; color: var(--td-ink); text-decoration: none; transition: .2s; border: 1px solid transparent; }
+.st-test:hover { border-color: var(--td-red); text-decoration: none; }
+.st-tile { background: var(--td-red-soft); color: var(--td-red); border-radius: 10px; text-align: center; padding: 7px 4px; font-size: 9px; font-weight: 700; text-transform: uppercase; }
+.st-tile strong { display: block; font: 600 21px var(--td-serif); margin-top: 2px; }
+.st-test-info strong { display: block; font-size: 11px; margin-bottom: 4px; }
+.st-test-info small { font-size: 9px; color: var(--td-muted); }
+.st-chevron { color: var(--td-muted); font-size: 20px; }
+
+/* lower grid */
+.st-lower { display: grid; grid-template-columns: 1.15fr 1.05fr .85fr; gap: 14px; margin-top: 15px; }
+.st-perf { display: flex; align-items: center; gap: 16px; padding: 5px 0 12px; }
+.st-donut { width: 112px; height: 112px; border-radius: 50%; display: grid; place-items: center; flex: none; position: relative; }
+.st-donut::before { content: ''; position: absolute; inset: 10px; border-radius: 50%; background: var(--td-card); }
+.st-donut strong { position: relative; font: 600 29px var(--td-serif); }
+.st-subjects { flex: 1; display: grid; gap: 10px; min-width: 0; }
+.st-subject { display: flex; justify-content: space-between; gap: 10px; font-size: 10px; }
+.st-subject span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.st-subject span:first-child::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--td-red); margin-right: 7px; }
+.st-subjects > div:nth-child(2) .st-subject span:first-child::before { background: var(--td-ink); }
+.st-subjects > div:nth-child(3) .st-subject span:first-child::before { background: var(--td-pale); }
+.st-subject strong { font-size: 10px; }
+.st-line { height: 5px; background: var(--td-card-2); border-radius: 10px; overflow: hidden; margin-top: 5px; }
+.st-line i { display: block; height: 100%; background: var(--td-red); border-radius: 10px; }
+
+.st-aim { position: relative; overflow: hidden; min-height: 230px; border-radius: 17px; padding: 23px 19px; color: #fff3e7; display: flex; flex-direction: column; justify-content: center;
+  background: radial-gradient(circle at 80% 60%, #b66a3c 0 2%, transparent 22%), linear-gradient(145deg, #271714, #6b2924 70%, #231916); }
+.st-aim::after { content: '✦'; position: absolute; right: 20px; top: 20px; color: #e5b780; font-size: 30px; }
+body.dash .st-aim h2 { font-size: 25px; margin: 0 0 9px; color: #fff3e7; }
+.st-aim p { font-size: 11px; line-height: 1.6; color: #e6cfc0; max-width: 150px; margin: 0 0 17px; }
+.st-aim a { align-self: flex-start; background: #f5e7d8; color: #51251f !important; padding: 10px 13px; border-radius: 9px; font-size: 10px; font-weight: 700; text-decoration: none; }
+
+body.dash .st-all { margin-top: 30px; }
+
+@media (max-width: 1120px) {
+  .st-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .st-lower { grid-template-columns: 1fr 1fr; }
+  .st-aim { grid-column: 1 / -1; min-height: 170px; }
+}
+@media (max-width: 760px) {
+  .st .td-hero { min-height: 158px; }
+  .st-metrics { gap: 9px; margin: 12px 0; }
+  .st-metric { padding: 12px 10px; gap: 9px; border-radius: 13px; }
+  .st-metric-icon { width: 34px; height: 34px; font-size: 16px; }
+  .st-metric-label { font-size: 9px; }
+  .st-metric-value { font-size: 21px; }
+  .st-grid { grid-template-columns: 1fr; gap: 11px; }
+  .st .td-next { min-height: 212px; }
+  .st-tests { padding: 16px; }
+  .st-test { grid-template-columns: 48px 1fr 12px; gap: 8px; padding: 8px; }
+  .st-tile strong { font-size: 19px; }
+  .st-lower { grid-template-columns: 1fr; gap: 11px; margin-top: 11px; }
+  .st-aim { grid-column: auto; min-height: 165px; }
+}
+@media (max-width: 380px) {
+  .st-metric { gap: 7px; padding: 10px 8px; }
+  .st-metric-value { font-size: 19px; }
+  .st-perf { gap: 10px; }
+  .st-donut { width: 94px; height: 94px; }
+  .st-donut strong { font-size: 25px; }
+}

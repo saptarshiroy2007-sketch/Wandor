@@ -9,6 +9,22 @@ from twilio.rest import Client as TwilioClient
 from ..database import settings
 
 
+def international_digits(phone: str) -> str:
+    """Phones are STORED as bare digits (schemas.normalize_phone strips +91/91/0), so an Indian mobile is 10
+    digits. WhatsApp Cloud API and Twilio both need the country code, or the send is rejected / goes to the
+    wrong place. A bare 10-digit number gets DEFAULT_COUNTRY_CODE ("91"); any other length is assumed to
+    already be a full international number and is left alone."""
+    digits = "".join(ch for ch in (phone or "") if ch.isdigit())
+    if len(digits) == 10:
+        return f"{settings.default_country_code}{digits}"
+    return digits
+
+
+def sms_number(phone: str) -> str:
+    """Twilio wants E.164: '+' then country code then number."""
+    return f"+{international_digits(phone)}"
+
+
 def send_whatsapp(to_phone: str, message: str, template_name: str | None = None,
                   template_params: list[str] | None = None) -> bool:
     """
@@ -31,14 +47,14 @@ def send_whatsapp(to_phone: str, message: str, template_name: str | None = None,
             }]
         payload = {
             "messaging_product": "whatsapp",
-            "to": to_phone,
+            "to": international_digits(to_phone),
             "type": "template",
             "template": template,
         }
     else:
         payload = {
             "messaging_product": "whatsapp",
-            "to": to_phone,
+            "to": international_digits(to_phone),
             "type": "text",
             "text": {"body": message},
         }
@@ -54,7 +70,7 @@ def send_sms(to_phone: str, message: str) -> bool:
     """Fallback channel via Twilio."""
     try:
         client = TwilioClient(settings.twilio_account_sid, settings.twilio_auth_token)
-        client.messages.create(body=message, from_=settings.twilio_from_number, to=to_phone)
+        client.messages.create(body=message, from_=settings.twilio_from_number, to=sms_number(to_phone))
         return True
     except Exception:
         return False

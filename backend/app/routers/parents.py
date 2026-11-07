@@ -1,23 +1,31 @@
 from typing import List
-from fastapi import APIRouter, BackgroundTasks, Depends
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from ..database import get_db
-from ..models import Student, FeeRecord, TestAttempt, Test
+from ..models import Announcement, ParentRequest, Student, FeeRecord, TestAttempt, Test
+from ..scoping import student_test_scope
 from ..ratelimit import rate_limit
 from ..schemas import (
+    ClassOut,
     StudentOut, AttendanceSummary, FeeRecordOut, TestAttemptOut,
     MyFeesOut, CreateOrderRequest, VerifyFeePayment, ReceiptOut,
+    AnnouncementOut, ParentRequestCreate, ParentRequestOut, AttendanceMonth,
 )
+from ..services.report import build_report_pdf
+from ..services import events
+from .communications import announcement_out, announcements_for_student
+from .classes import student_classes
 from ..auth import get_current_parent
 from . import payments
-from .attendance import _summary_for
+from .attendance import _summary_for, _monthly_for
 
 router = APIRouter(prefix="/parents", tags=["parents"])
 
 # The parent view is a dashboard, not a management surface: everything is read-only
-# EXCEPT paying the child's fees (the three fee-payment routes further down, which are
-# the only POSTs here). Scoping is baked into the token itself via get_current_parent -
+# EXCEPT paying the child's fees (the three fee-payment routes further down) and sending the
+# teacher a message / PTM request (POST /requests). Scoping is baked into the token itself via get_current_parent -
 # it can only ever resolve to the one linked child - so there's no separate ownership
 # check per endpoint the way there is for teacher routes checking institute_id.
 
@@ -42,6 +50,16 @@ def my_child_attendance(
     child: Student = Depends(get_current_parent),
 ):
     return _summary_for(db, child.id)
+
+
+@router.get("/attendance/monthly", response_model=List[AttendanceMonth])
+def my_child_attendance_monthly(
+    months: int = Query(default=6, ge=1, le=12),
+    db: Session = Depends(get_db),
+    child: Student = Depends(get_current_parent),
+):
+    """On-time / late / absent counts per calendar month, oldest first, for the dashboard bar chart."""
+    return _monthly_for(db, child.id, months)
 
 
 @router.get("/fees", response_model=List[FeeRecordOut])
@@ -122,3 +140,89 @@ def my_child_test_results(
         )
         for a, title in attempts
     ]
+
+
+# ---------- Announcements, messages / PTM requests, report ----------
+@router.get("/announcements", response_model=List[AnnouncementOut])
+def my_child_announcements(
+    db: Session = Depends(get_db),
+    child: Student = Depends(get_current_parent),
+):
+    """Notices from the child's teacher/institute: ones for everyone, plus ones for the child's batch."""
+    return announcements_for_student(db, child)
+
+
+@router.get("/classes", response_model=List[ClassOut])
+def my_child_classes(
+    db: Session = Depends(get_db),
+    child: Student = Depends(get_current_parent),
+):
+    """The child's class schedule, cancelled classes included, so a parent can SEE a cancellation
+    in the app even when the WhatsApp/SMS never arrived (or no parent phone is saved)."""
+    return student_classes(db, child)
+
+
+@router.get("/requests", response_model=List[ParentRequestOut])
+def my_requests(
+    db: Session = Depends(get_db),
+    child: Student = Depends(get_current_parent),
+):
+    """This parent's own messages / PTM requests with their status and any reply."""
+    return (
+        db.query(ParentRequest).filter(ParentRequest.student_id == child.id)
+        .order_by(ParentRequest.created_at.desc()).limit(30).all()
+    )
+
+
+MAX_OPEN_REQUESTS = 10
+
+
+@router.post("/requests", response_model=ParentRequestOut,
+             dependencies=[Depends(rate_limit("parent-request", "rate_limit_parent_request_per_min"))])
+def send_request(
+    payload: ParentRequestCreate,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    child: Student = Depends(get_current_parent),
+):
+    """Message the teacher or ask for a parent-teacher meeting. Lands in the teacher's inbox."""
+    open_count = db.query(ParentRequest).filter(
+        ParentRequest.student_id == child.id, ParentRequest.status != "resolved").count()
+    if open_count >= MAX_OPEN_REQUESTS:
+        raise HTTPException(status_code=400, detail="You have several requests the teacher hasn't closed yet. Please wait for a reply.")
+    if payload.kind == "ptm" and not payload.preferred_time:
+        raise HTTPException(status_code=422, detail="Tell the teacher when suits you for the meeting.")
+    r = ParentRequest(
+        institute_id=child.institute_id, teacher_id=child.teacher_id, student_id=child.id,
+        kind=payload.kind,
+        subject=payload.subject or ("Parent-teacher meeting request" if payload.kind == "ptm" else None),
+        body=payload.body, preferred_time=payload.preferred_time if payload.kind == "ptm" else None,
+    )
+    db.add(r)
+    db.commit()
+    db.refresh(r)
+    background_tasks.add_task(events.parent_request_sent, r.id)
+    return r
+
+
+@router.get("/report")
+def my_child_report(
+    db: Session = Depends(get_db),
+    child: Student = Depends(get_current_parent),
+):
+    """Progress report PDF: attendance, submitted tests, fees."""
+    attempts = (
+        db.query(TestAttempt, Test.title).join(Test, Test.id == TestAttempt.test_id)
+        .filter(TestAttempt.student_id == child.id, TestAttempt.submitted_at.isnot(None))
+        .order_by(TestAttempt.submitted_at.desc()).all()
+    )
+    fees = db.query(FeeRecord).filter(FeeRecord.student_id == child.id).order_by(FeeRecord.due_date).all()
+    pdf = build_report_pdf(
+        child_name=child.name, batch_name=child.batch.name if child.batch else None,
+        attendance=_summary_for(db, child.id), monthly=_monthly_for(db, child.id, 6),
+        tests=[(title, a.submitted_at, a.score, a.max_score) for a, title in attempts],
+        fees=fees,
+    )
+    safe = "".join(c if c.isalnum() else "-" for c in child.name).strip("-") or "student"
+    return Response(content=pdf, media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="progress-report-{safe}.pdf"'})

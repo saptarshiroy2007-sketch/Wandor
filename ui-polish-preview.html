@@ -1,0 +1,650 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wandor UI polish preview</title>
+<style>
+/*
+  Design direction: "results board" — grounded in Indian coaching-center visual culture.
+  Results boards, topper ribbons, stamped mark sheets, bold hoarding signage. Extends
+  the "question paper" theme; red moves from alert-only to the structural accent color.
+
+  Approved: sections 1 (tokens/type), 2 (nav shell), 4 (components), 5 (role nav).
+  Section 3 (content layout) is explicitly rejected/pending rework — .page left as-is.
+
+  Dark-mode red text rule (resolved in spec): red text on dark backgrounds must be
+  ≥18.66px bold OR 24px regular to pass WCAG AA (~4.2:1 ratio). Never use dark-mode
+  red for captions or small inline text. Enforced via comments at usage sites below.
+*/
+
+/* ============================================================
+   TOKENS
+   ============================================================ */
+:root {
+  /* Core palette */
+  --paper:       #f2efe6;
+  --ink:         #111111;
+  --signal-red:  #d62828;
+  --ink-blue:    #1f3f8f;
+  --surface:     #f8f6ee;
+  --paper-line:  #d2cec1;
+  --muted:       #6a6963;
+
+  /* Derived */
+  --accent:      var(--signal-red);
+  --accent-ink:  #ffffff;
+  --radius:      0;
+
+  /* Nav: always dark in both light and dark mode per spec.
+     Do NOT use var(--ink) here — it would invert in dark mode. */
+  --nav-bg:            #111111;
+  --nav-text:          rgba(255, 255, 255, 0.62);
+  --nav-text-active:   #ffffff;
+  --nav-text-hover:    rgba(255, 255, 255, 0.88);
+
+  /* Backward-compat aliases — old names still resolve correctly */
+  --rule:           var(--paper-line);
+  --stamp-red:      var(--signal-red);
+  --ink-blue-deep:  #16306e;
+  --highlight:      #f2c94c;
+  --highlight-ink:  #4a3a00;
+
+  /* Typography */
+  --font-display: 'Archivo Variable', 'Archivo', 'Arial Narrow', sans-serif;
+  --font-heading: 'Archivo Variable', 'Archivo', 'Arial Narrow', sans-serif;
+  --font-body:    'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono:    'IBM Plex Mono', 'Courier New', monospace;
+
+  font-family: var(--font-body);
+}
+
+/* Dark mode overrides — toggled via data-theme="dark" on <html> (set by Settings page;
+   applied before React loads in index.html script to prevent flash). */
+[data-theme="dark"] {
+  --paper:      #17140f;
+  --ink:        #ece7da;
+  --signal-red: #d6473f;   /* ≥18.66px bold only on dark bg — see rule above */
+  --ink-blue:   #5b7fd6;
+  --surface:    #221d15;
+  --paper-line: #3a352b;
+  --muted:      #a39c89;
+}
+
+/* ============================================================
+   RESET + BASE
+   ============================================================ */
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+#root { min-height: 100vh; }
+
+/* ============================================================
+   TYPOGRAPHY
+   ============================================================ */
+h1, h2, h3 {
+  font-family: var(--font-heading);
+  font-weight: 800;
+  margin: 0 0 12px;
+  color: var(--ink);
+}
+h1 {
+  font-size: 34px;
+  font-weight: 900;
+  font-stretch: 70%;
+  line-height: 0.95;
+  text-transform: uppercase;
+  letter-spacing: 0;
+  padding-left: 14px;
+  border-left: 8px solid var(--signal-red);
+}
+h2 {
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  font-weight: 600;
+  margin-top: 32px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--paper-line);
+}
+p { margin: 0 0 8px; color: var(--muted); }
+
+a { color: var(--ink-blue); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+/* ============================================================
+   LAYOUT HELPERS
+   ============================================================ */
+
+/* Content column — max-width pending section-3 rework */
+.page {
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 24px 16px 88px; /* 88px bottom clears phone tab bar */
+}
+
+.row   { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.stack { display: flex; flex-direction: column; gap: 8px; }
+.hstack { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+/* ============================================================
+   CARD
+   ============================================================ */
+.card {
+  position: relative;
+  border-top: 3px solid var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--paper-line);
+  border-radius: 0; /* hard edges throughout */
+  padding: 16px;
+  margin-bottom: 14px;
+}
+
+/* ============================================================
+   INSTRUCTIONS BOX
+   ============================================================ */
+.instructions-box {
+  border: 1.5px solid var(--ink);
+  border-radius: 0;
+  padding: 12px 14px;
+  margin-bottom: 20px;
+  background: var(--surface);
+  position: relative;
+}
+.instructions-box::before {
+  content: 'INSTRUCTIONS';
+  position: absolute;
+  top: -9px;
+  left: 10px;
+  background: var(--paper);
+  padding: 0 6px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+.instructions-box p { color: var(--ink); margin: 0; font-size: 14px; }
+
+/* ============================================================
+   FORMS
+   ============================================================ */
+input, select, textarea {
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid var(--paper-line);
+  border-radius: 0;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 14px;
+  font-family: var(--font-body);
+}
+input:focus, select:focus, textarea:focus {
+  outline: 2px solid var(--signal-red);
+  outline-offset: -1px;
+}
+
+label {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 4px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-family: var(--font-mono);
+}
+form.stack label { margin-top: 4px; }
+
+/* ============================================================
+   BUTTONS
+   Primary = signal-red fill.
+   Danger = red outline (keeps it distinct from primary).
+   Ghost = transparent with paper-line border.
+   ============================================================ */
+button, .btn {
+  appearance: none;
+  border: 1.5px solid var(--signal-red);
+  background: var(--signal-red);
+  color: #ffffff;
+  padding: 9px 16px;
+  border-radius: 0;
+  font-size: 14px;
+  font-weight: 700;
+  font-family: var(--font-heading);
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  min-height: 44px; /* WCAG 2.5.5 touch target */
+  text-transform: uppercase;
+  transition: transform 0.12s, box-shadow 0.12s;
+}
+button:hover:not(:disabled), .btn:hover { transform: translate(-2px, -2px); box-shadow: 4px 4px 0 var(--ink); }
+button:active:not(:disabled) { transform: none; box-shadow: none; }
+button:disabled { opacity: 0.36; cursor: not-allowed; filter: none; }
+
+button:focus-visible, .btn:focus-visible {
+  outline: 2px solid var(--signal-red);
+  outline-offset: 2px;
+}
+a:focus-visible, input:focus-visible {
+  outline: 2px solid var(--signal-red);
+  outline-offset: 2px;
+}
+
+/* Solid ink (secondary / neutral confirm) */
+.btn-secondary {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: #ffffff;
+}
+.btn-secondary:hover { filter: brightness(1.35); }
+
+/* Ghost */
+.btn-ghost {
+  background: transparent;
+  color: var(--ink);
+  border: 1px solid var(--paper-line);
+}
+.btn-ghost:hover { background: var(--paper-line); filter: none; }
+
+/* Danger — outline, fills on hover so it looks destructive only when hovered */
+.btn-danger {
+  background: transparent;
+  border: 1.5px solid var(--signal-red);
+  color: var(--signal-red);
+}
+.btn-danger:hover { background: var(--signal-red); color: #ffffff; filter: none; }
+
+.btn-sm { padding: 5px 10px; font-size: 13px; min-height: 36px; }
+
+/* ============================================================
+   TABLE
+   ============================================================ */
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--paper-line); }
+th {
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-family: var(--font-mono);
+}
+td { font-family: var(--font-mono); font-size: 13px; }
+
+/* ============================================================
+   BADGES
+   ============================================================ */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 0;
+  font-size: 10px;
+  font-family: var(--font-mono);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--ink-blue);
+  border: 1px solid var(--ink-blue);
+  background: transparent;
+}
+.badge-muted  { color: var(--muted); border-color: var(--paper-line); }
+.badge-danger { color: #ffffff; border-color: var(--signal-red); background: var(--signal-red); }
+.badge-flag   { color: var(--highlight-ink); border-color: #c9a227; background: var(--highlight); }
+
+/* ============================================================
+   UTILITIES
+   ============================================================ */
+.error { color: var(--signal-red); font-size: 13px; margin: 4px 0 0; font-family: var(--font-mono); }
+.empty { color: var(--muted); font-size: 14px; padding: 12px 0; font-style: italic; }
+
+/* ============================================================
+   OMR BUBBLE
+   The signature element carried from the question-paper theme.
+   Fill color updated from ink-blue to signal-red.
+   ============================================================ */
+.omr-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  padding: 7px 4px;
+  font-size: 14px;
+  color: var(--ink);
+  width: auto;
+}
+.omr-option input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
+}
+.omr-bubble {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 2px solid var(--paper-line);
+  background: var(--surface);
+  position: relative;
+  transition: border-color 0.1s ease;
+}
+.omr-bubble::after {
+  content: '';
+  position: absolute;
+  inset: 3px;
+  border-radius: 50%;
+  background: var(--signal-red);
+  transform: scale(0);
+  transition: transform 0.12s ease;
+}
+.omr-option input:checked + .omr-bubble              { border-color: var(--signal-red); }
+.omr-option input:checked + .omr-bubble::after       { transform: scale(1); }
+.omr-option input:focus-visible + .omr-bubble        { outline: 2px solid var(--signal-red); outline-offset: 2px; }
+.omr-option:hover .omr-bubble                        { border-color: var(--ink); }
+/* Square variant for present/absent binary marks (attendance) */
+.omr-bubble.square        { border-radius: 2px; }
+.omr-bubble.square::after { border-radius: 1px; }
+
+/* ============================================================
+   NAV SHELL
+   Spec: solid --ink top bar on desktop, bottom tab bar on phone.
+   Nav block is always dark; it does not flip in dark mode.
+   ============================================================ */
+.nav {
+  background: var(--nav-bg);
+  height: 56px;
+  display: flex;
+  align-items: center;
+  padding: 0 20px;
+  position: sticky;
+  top: 0;
+  z-index: 200;
+}
+
+.nav-inner {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  gap: 12px;
+}
+
+/* Brand */
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  text-decoration: none;
+  flex-shrink: 0;
+}
+.brand:hover { text-decoration: none; }
+
+.brand-mark {
+  font-family: var(--font-display);
+  font-weight: 900;
+  font-stretch: 70%;
+  font-size: 24px;
+  line-height: 1;
+  color: #fff;
+  width: 34px;
+  height: 34px;
+  background: linear-gradient(135deg, var(--signal-red) 0 50%, transparent 50%), #111;
+  border: 1.5px solid var(--signal-red);
+  border-radius: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.brand-word {
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-stretch: 70%;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--nav-text-active);
+  font-weight: 900;
+}
+
+/* Desktop nav links — flex row in the top bar */
+.nav-links {
+  display: flex;
+  align-items: stretch;
+  height: 56px;
+  flex: 1;
+  justify-content: center;
+}
+.nav-links a, .nav-tab-disabled {
+  display: flex;
+  align-items: center;
+  padding: 0 14px;
+  font-size: 12px;
+  font-family: var(--font-heading);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--nav-text);
+  border-bottom: 3px solid transparent;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: color 0.1s;
+}
+.nav-links a:hover { color: var(--nav-text-hover); text-decoration: none; }
+.nav-links a.active { color: var(--nav-text-active); border-bottom-color: var(--signal-red); }
+.nav-tab-disabled {
+  color: rgba(255, 255, 255, 0.22);
+  cursor: not-allowed;
+}
+
+/* Logout in top bar — distinct from page buttons */
+.nav-logout {
+  appearance: none;
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: var(--nav-text);
+  padding: 5px 12px;
+  font-size: 11px;
+  font-family: var(--font-heading);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+  min-height: 32px;
+  border-radius: 0;
+  flex-shrink: 0;
+  filter: none;
+}
+.nav-logout:hover {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.38);
+  color: #fff;
+  filter: none;
+}
+
+/* ============================================================
+   BOTTOM TAB BAR — phone only (<640px)
+   ============================================================ */
+.bottom-tab-bar {
+  display: none; /* visible only on phone via media query below */
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 200;
+  background: var(--nav-bg);
+  border-top: 2px solid var(--signal-red);
+  padding-bottom: env(safe-area-inset-bottom, 0); /* iOS home indicator */
+}
+.bottom-tab-bar-inner { display: flex; width: 100%; }
+
+.bottom-tab {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 2px 10px;
+  font-size: 10px;
+  font-family: var(--font-heading);
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--nav-text);
+  text-decoration: none;
+  cursor: pointer;
+  border: none;
+  background: transparent;
+  min-height: 52px; /* WCAG touch target */
+  appearance: none;
+  border-top: 3px solid transparent;
+  transition: color 0.1s;
+}
+.bottom-tab:hover:not(.disabled) { color: var(--nav-text-hover); filter: none; }
+.bottom-tab.active {
+  color: var(--signal-red);
+  border-top-color: var(--signal-red);
+}
+.bottom-tab.disabled {
+  color: rgba(255, 255, 255, 0.20);
+  cursor: not-allowed;
+}
+
+/* ============================================================
+   RESPONSIVE BREAKPOINTS
+   ============================================================ */
+@media (max-width: 639px) {
+  /* Collapse wordmark to just the mark on phone */
+  .brand-word { display: none; }
+  /* Hide desktop nav links */
+  .nav-links  { display: none; }
+  /* Show bottom tab bar */
+  .bottom-tab-bar { display: block; }
+}
+
+@media (min-width: 640px) {
+  /* On desktop, no bottom tab bar; reduce bottom page padding */
+  .page { padding-bottom: 32px; }
+}
+
+
+
+/* Printable pages (receipt): hide chrome that shouldn't land on paper. */
+@media print {
+  .no-print { display: none !important; }
+}
+
+/* Grain over the app shell (print-style texture, no layout cost) */
+body::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 999;
+  opacity: 0.06;
+  mix-blend-mode: multiply;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.8' numOctaves='2' stitchTiles='stitch'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+}
+@media (prefers-reduced-motion: reduce) {
+  button, .btn { transition: none; }
+  button:hover:not(:disabled), .btn:hover { transform: none; }
+}
+
+/* Brand on light pages (login screens): nav text colour is white, so override. */
+.page .brand-word { color: var(--ink); display: inline; font-size: 26px; }
+.page .brand { margin-bottom: 4px; }
+
+/* Shared small UI pieces: password toggle, session notice, list skeleton, empty state. Prefix: ui- */
+.ui-pw { position: relative; }
+.ui-pw input { padding-right: 64px; }
+.ui-pw-toggle {
+  position: absolute; right: 0; top: 0; bottom: 0;
+  min-height: 0; padding: 0 12px;
+  background: transparent; color: var(--muted);
+  border: 0; border-left: 1px solid var(--paper-line);
+  font-size: 11px; font-family: var(--font-mono); letter-spacing: 0.06em;
+}
+.ui-pw-toggle:hover:not(:disabled) { transform: none; box-shadow: none; color: var(--ink); }
+
+.ui-notice {
+  border: 1px solid var(--paper-line); border-left: 3px solid var(--signal-red);
+  background: var(--surface); color: var(--ink);
+  font-size: 13px; padding: 8px 10px; margin: 0 0 8px;
+}
+
+.ui-skel-card { min-height: 64px; display: flex; flex-direction: column; justify-content: center; gap: 8px; }
+.ui-skel-line {
+  height: 12px; background: var(--paper-line); opacity: 0.55;
+  animation: ui-pulse 1.2s ease-in-out infinite;
+}
+.ui-skel-line.short { width: 40%; }
+.ui-skel-line.long { width: 70%; }
+@keyframes ui-pulse { 0%, 100% { opacity: 0.3; } 50% { opacity: 0.7; } }
+@media (prefers-reduced-motion: reduce) { .ui-skel-line { animation: none; opacity: 0.5; } }
+
+.ui-empty {
+  border: 1px dashed var(--paper-line); padding: 20px 16px; text-align: center;
+  color: var(--muted); font-size: 14px;
+}
+.ui-empty strong { display: block; color: var(--ink); font-weight: 600; margin-bottom: 4px; }
+.ui-empty .btn, .ui-empty a.btn { margin-top: 10px; display: inline-block; }
+
+.ui-confirm { margin: 8px 0 0; font-size: 13px; color: var(--ink); font-family: var(--font-mono); }
+
+.pv-bar{position:sticky;top:0;z-index:5;display:flex;gap:8px;flex-wrap:wrap;padding:8px 12px;background:var(--surface);border-bottom:1px solid var(--paper-line)}
+.pv-note{font-size:12px;color:var(--muted);font-family:var(--font-mono);margin:0 0 8px}
+section.pv{margin:0 0 32px}
+</style></head><body>
+<div class="pv-bar"><button class="btn-ghost btn-sm" id="theme">Toggle dark mode</button><span class="pv-note" style="margin:0;align-self:center">Static preview of the 2026-11-01 UI polish. Uses the app's real CSS; fonts fall back if Archivo/Plex are not installed. No network.</span></div>
+<div class="page" style="max-width:520px">
+
+<section class="pv"><h2>1 + 2. Login: session notice and show/hide</h2>
+<p class="pv-note">Real page shows the notice only when the URL has ?expired=1.</p>
+<p class="ui-notice" role="status">Your session expired. Please log in again.</p>
+<form class="card stack" onsubmit="return false">
+<input type="tel" aria-label="Phone" placeholder="Phone">
+<div class="ui-pw"><input id="pw" aria-label="PIN" placeholder="PIN" type="password" value="123456"><button type="button" class="ui-pw-toggle" id="pwt" aria-pressed="false" aria-label="Show password">SHOW</button></div>
+<button type="submit">Log in</button></form></section>
+
+<section class="pv"><h2>3. Fee payment: confirm step and row error</h2>
+<p class="pv-note">Click "Pay now": no charge until Confirm. Amount 0 or too large shows the inline error.</p>
+<div class="card" id="fee"><div class="row"><div><div style="color:var(--ink)">&#8377;1,500 &middot; April tuition</div><p style="margin:2px 0 0">Due 10/4/2026 &middot; &#8377;500 paid, &#8377;1,000 left</p></div>
+<div class="hstack"><input id="amt" type="number" style="width:110px" placeholder="Amount (max 1000)"><button class="btn-sm" id="pay">Pay now</button></div></div>
+<div id="confirm" style="display:none" class="row"><p class="ui-confirm" style="margin:8px 0 0" id="ctext"></p><div class="hstack"><button class="btn-sm" id="cok">Confirm &amp; pay</button><button class="btn-ghost btn-sm" id="cno">Cancel</button></div></div>
+<p class="error" id="err" role="alert" style="display:none"></p><p id="ok" style="display:none;color:var(--ink)">Checkout would open now (preview only).</p></div></section>
+
+<section class="pv"><h2>4. Billing buttons</h2>
+<div class="card row"><div>Pro plan</div><div class="hstack"><button class="btn-sm" id="up">Upgrade now</button><button class="btn-secondary btn-sm" id="sw">Switch at next renewal</button></div></div>
+<p class="pv-note">Click a button: only that one shows its busy label (previously "Switch" showed nothing).</p></section>
+
+<section class="pv"><h2>5. Loading and empty states</h2>
+<div class="hstack" style="margin-bottom:8px"><button class="btn-ghost btn-sm" id="s1">Loading</button><button class="btn-ghost btn-sm" id="s2">Empty</button><button class="btn-ghost btn-sm" id="s3">With data</button></div>
+<div id="list"></div></section>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+$('theme').onclick=()=>{const r=document.documentElement;r.getAttribute('data-theme')==='dark'?r.removeAttribute('data-theme'):r.setAttribute('data-theme','dark')};
+$('pwt').onclick=()=>{const s=$('pw').type==='password';$('pw').type=s?'text':'password';$('pwt').textContent=s?'HIDE':'SHOW';$('pwt').setAttribute('aria-pressed',s);$('pwt').setAttribute('aria-label',s?'Hide password':'Show password')};
+const left=1000;
+$('pay').onclick=()=>{$('err').style.display=$('ok').style.display=$('confirm').style.display='none';const t=$('amt').value.trim();let a=left;
+ if(t!==''){a=Number(t);if(!(a>0)){$('err').textContent='Enter an amount greater than zero.';$('err').style.display='block';return}if(a>left){$('err').textContent='That is more than the \u20B91,000 still owed.';$('err').style.display='block';return}}
+ $('ctext').textContent='Pay \u20B9'+a.toLocaleString('en-IN')+' for April tuition? Checkout opens next.';$('confirm').style.display='flex'};
+$('cno').onclick=()=>$('confirm').style.display='none';
+$('amt').oninput=()=>$('confirm').style.display='none';
+$('cok').onclick=()=>{$('confirm').style.display='none';$('ok').style.display='block'};
+function busy(b,label,orig){const u=$('up'),s=$('sw');u.disabled=s.disabled=true;b.textContent=label;setTimeout(()=>{u.disabled=s.disabled=false;u.textContent='Upgrade now';s.textContent='Switch at next renewal'},1500)}
+$('up').onclick=()=>busy($('up'),'Pricing\u2026');$('sw').onclick=()=>busy($('sw'),'Switching\u2026');
+const L=$('list');
+const sk='<div role="status" aria-busy="true">'+[1,2,3].map(()=>'<div class="card ui-skel-card"><div class="ui-skel-line long"></div><div class="ui-skel-line short"></div></div>').join('')+'</div>';
+const em='<div class="ui-empty"><strong>No classes scheduled yet</strong><span>Schedule one and your students will see it on their dashboard.</span><div><a class="btn btn-sm" href="#">+ Schedule a class</a></div></div>';
+const dt='<div class="card row"><div><div>Maths \u2014 Batch A</div><p style="margin:2px 0 0">Mon 3 Nov, 5:00 pm</p></div><span class="badge">scheduled</span></div><div class="card row"><div><div>Physics \u2014 Batch B</div><p style="margin:2px 0 0">Tue 4 Nov, 6:00 pm</p></div><span class="badge">scheduled</span></div>';
+$('s1').onclick=()=>L.innerHTML=sk;$('s2').onclick=()=>L.innerHTML=em;$('s3').onclick=()=>L.innerHTML=dt;L.innerHTML=sk;
+</script></body></html>

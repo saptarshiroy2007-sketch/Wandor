@@ -40,6 +40,10 @@ def _identity(request: Request) -> str:
         except HTTPException:
             pass  # bad/expired token: the route's own auth will reject it; limit by IP meanwhile
     host = request.client.host if request.client else "unknown"
+    if settings.rate_limit_trust_forwarded_for:
+        forwarded = request.headers.get("X-Forwarded-For", "")
+        if forwarded.strip():
+            host = forwarded.split(",")[-1].strip() or host  # last hop = what our own proxy saw
     return f"ip:{host}"
 
 

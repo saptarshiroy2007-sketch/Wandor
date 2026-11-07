@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { getBillingStatus, getRole, BillingStatus } from '../api/client';
+import { getBillingStatus, getRole, getTeacherMode, BillingStatus } from '../api/client';
 
 // Grace-period warning for teachers and institute admins. Renders nothing while the account is active.
 export default function AccessBanner() {
@@ -9,7 +9,16 @@ export default function AccessBanner() {
 
   useEffect(() => {
     if (role !== 'teacher' && role !== 'institute_admin') return;
-    getBillingStatus().then(setStatus).catch(() => {});
+    if (role === 'teacher' && getTeacherMode().institute) return; // billing is the institute admin's
+    // A failed check means a lapsed plan would go unannounced, so keep trying quietly (every 20 s, up to 5 times).
+    let alive = true;
+    let tries = 0;
+    let timer: number | undefined;
+    const load = () => getBillingStatus().then((s) => alive && setStatus(s)).catch(() => {
+      if (alive && ++tries < 5) timer = window.setTimeout(load, 20000);
+    });
+    load();
+    return () => { alive = false; window.clearTimeout(timer); };
   }, [role]);
 
   if (!status || status.access_state !== 'grace') return null;

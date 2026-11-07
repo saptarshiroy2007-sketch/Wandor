@@ -1,6 +1,8 @@
 import { useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { instituteSignup, verifyInstituteSignup } from '../api/client';
+import { errText } from '../lib/errors';
+import ResendCode from '../components/ResendCode';
 
 // Replaces the old manual DB-insert + scripts/set_institute_password.py bootstrap -
 // this creates the Institute row, but (like TeacherSignup) doesn't activate login
@@ -10,13 +12,16 @@ import { instituteSignup, verifyInstituteSignup } from '../api/client';
 export default function InstituteSignup() {
   const [searchParams] = useSearchParams();
   const skipToVerify = searchParams.get('verify') === '1';
+  // Sent along by the login screen: the server's own account of whether a NEW code went out.
+  const loginNotice = (useLocation().state as { notice?: string } | null)?.notice || '';
 
   const [step, setStep] = useState<'form' | 'verify'>(skipToVerify ? 'verify' : 'form');
   const [name, setName] = useState('');
   const [ownerPhone, setOwnerPhone] = useState(searchParams.get('phone') || '');
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
-  const [info, setInfo] = useState(skipToVerify ? "We've sent a new code to this phone." : '');
+  const [sent, setSent] = useState(!skipToVerify || !loginNotice || /sent a new code/i.test(loginNotice)); // false = the server did NOT send a new code (cooldown / cap); `info` says why
+  const [info, setInfo] = useState(skipToVerify ? (loginNotice || "We've sent a new code to this phone.") : '');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const navigate = useNavigate();
@@ -27,9 +32,10 @@ export default function InstituteSignup() {
     try {
       const res = await instituteSignup(name, ownerPhone, password);
       setInfo(res.message);
+      setSent(res.sent !== false);
       setStep('verify');
-    } catch (err: any) {
-      setError(err?.response?.data?.detail || 'Could not sign up');
+    } catch (err) {
+      setError(errText(err, 'Could not sign up'));
     } finally {
       setLoading(false);
     }
@@ -41,8 +47,8 @@ export default function InstituteSignup() {
     try {
       await verifyInstituteSignup(ownerPhone, code);
       navigate('/institute');
-    } catch (err: any) {
-      setError(err?.response?.data?.detail || 'Incorrect or expired code');
+    } catch (err) {
+      setError(errText(err, 'Incorrect or expired code'));
     } finally {
       setLoading(false);
     }
@@ -68,9 +74,9 @@ export default function InstituteSignup() {
 
       {step === 'verify' && (
         <form onSubmit={handleVerify} className="card stack">
-          {info && <p style={{ margin: 0, fontSize: 13, color: 'var(--muted)' }}>{info}</p>}
+          {info && <p role={sent ? undefined : 'alert'} style={{ margin: 0, fontSize: 13, color: sent ? 'var(--muted)' : 'var(--signal-red)' }}>{info}</p>}
           <div>
-            <label>6-digit code sent to {ownerPhone}</label>
+            <label>{sent ? `6-digit code sent to ${ownerPhone}` : `Enter the 6-digit code for ${ownerPhone}`}</label>
             <input
               placeholder="123456" value={code} maxLength={6}
               onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))} required
@@ -78,6 +84,7 @@ export default function InstituteSignup() {
           </div>
           {error && <p className="error">{error}</p>}
           <button type="submit" disabled={loading}>{loading ? 'Verifying…' : 'Verify & activate'}</button>
+          <ResendCode role="institute_admin" phone={ownerPhone} startCooldown={sent} onResult={(m, ok) => { setInfo(m); setSent(ok); setError(''); }} />
         </form>
       )}
 

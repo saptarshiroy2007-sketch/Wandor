@@ -4,7 +4,7 @@ from datetime import datetime
 
 from sqlalchemy import (
     Column, String, Integer, Boolean, DateTime, ForeignKey, Text, Enum, Float, UniqueConstraint,
-    CheckConstraint,
+    CheckConstraint, Index,
 )
 from sqlalchemy import false as sa_false
 from sqlalchemy.orm import relationship
@@ -41,6 +41,8 @@ class Institute(Base):
     # that student fee payments for this institute are transferred to - see
     # migration 0013 and scripts/set_payout_account.py. Null = online fee collection
     # not set up yet (teachers can still record cash/UPI payments manually).
+    phone_alerts_enabled = Column(Boolean, nullable=False, default=False, server_default=sa_false())  # migration 0024: WhatsApp/SMS
+    # for IMPORTANT notices and teacher->parent messages. Costs money, so only the platform admin flips it.
 
     teachers = relationship("Teacher", back_populates="institute")
     students = relationship("Student", back_populates="institute")
@@ -55,7 +57,6 @@ class Teacher(Base):
     name = Column(String, nullable=False)
     phone = Column(String, nullable=False, unique=True)
     hashed_password = Column(String, nullable=False)
-    is_owner = Column(Boolean, default=False)  # owner vs added-teacher (2-3 person team)
     phone_verified = Column(Boolean, nullable=False, default=True)  # False only for a
     # self-signup (POST /auth/teacher-signup) that hasn't completed OTP verification
     # yet - see /auth/teacher-signup/verify. A teacher added by an institute admin
@@ -71,6 +72,8 @@ class Teacher(Base):
     # institute-affiliated teachers - their students pay the institute's account.
     created_at = Column(DateTime, nullable=True, default=datetime.utcnow)  # NULL for rows that
     # pre-date migration 0019: they count toward totals but never toward "gained this week".
+    phone_alerts_enabled = Column(Boolean, nullable=False, default=False, server_default=sa_false())  # migration 0024: used only by an
+    # INDEPENDENT teacher (an institute teacher follows Institute.phone_alerts_enabled). Platform admin only.
 
     institute = relationship("Institute", back_populates="teachers")
     batch_assignments = relationship("TeacherBatchAssignment", back_populates="teacher", cascade="all, delete-orphan")
@@ -100,10 +103,9 @@ class Batch(Base):
 
 
 class TeacherBatchAssignment(Base):
-    """Which batch(es) a non-owner, institute-affiliated teacher may add students to.
-    Independent teachers (Teacher.institute_id is None) and institute owners are never
-    scoped by this table - they can add students to any batch freely. This table only
-    matters for a teacher who (a) belongs to an institute and (b) is not the owner."""
+    """Which batch(es) an institute-affiliated teacher may see and work in. Every teacher-facing
+    read/write is filtered by this (scoping.teacher_scope). Independent teachers
+    (Teacher.institute_id is None) are never scoped by this table."""
     __tablename__ = "teacher_batch_assignments"
 
     id = Column(UUID(as_uuid=False), primary_key=True, default=gen_uuid)
@@ -439,6 +441,8 @@ class AttendanceRecord(Base):
     class_session_id = Column(UUID(as_uuid=False), ForeignKey("class_sessions.id"))
     student_id = Column(UUID(as_uuid=False), ForeignKey("students.id"))
     present = Column(Boolean, default=False)
+    late = Column(Boolean, nullable=False, default=False, server_default=sa_false())  # present but arrived late
+    # (migration 0021). late implies present, so every attendance % keeps counting a late student as present.
     marked_at = Column(DateTime, default=datetime.utcnow)
     marked_by_teacher_id = Column(UUID(as_uuid=False), ForeignKey("teachers.id"), nullable=True)
 
@@ -456,6 +460,29 @@ class NotificationLog(Base):
     message = Column(Text)
     status = Column(String)  # "sent" / "failed"
     sent_at = Column(DateTime, default=datetime.utcnow)
+
+
+class Notification(Base):
+    """In-app notification (migration 0023): what the bell shows. One row per RECIPIENT, so a
+    class cancelled for 40 students + their parents is 80 rows, each with its own read state.
+    recipient_role + recipient_id identify the login: 'teacher' / 'institute_admin' -> that account's
+    id; 'student' and 'parent' -> the STUDENT's id (a parent token is scoped to one child), so the
+    same id has two separate inboxes. No foreign key (the id points at three different tables);
+    services/cleanup.py removes a person's rows when they are deleted. `link` is a client route
+    chosen by the server, never user input."""
+    __tablename__ = "notifications"
+
+    id = Column(UUID(as_uuid=False), primary_key=True, default=gen_uuid)
+    recipient_role = Column(String, nullable=False)  # teacher | student | parent | institute_admin
+    recipient_id = Column(UUID(as_uuid=False), nullable=False)
+    kind = Column(String, nullable=False)  # class_cancelled, announcement, parent_reply, ...
+    title = Column(String, nullable=False)
+    body = Column(Text, nullable=True)
+    link = Column(String, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    read_at = Column(DateTime, nullable=True)  # NULL = unread
+
+    __table_args__ = (Index("ix_notifications_recipient", "recipient_role", "recipient_id", "created_at"),)
 
 
 class OtpCode(Base):
@@ -484,6 +511,26 @@ class OtpCode(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
 
+class AuthLockout(Base):
+    """Wrong-guess counter for one guessable secret, keyed by (scope, key): scope is one of 'parent_pin',
+    'student_login', 'teacher_login', 'institute_login' or 'admin_login' (see services/lockout.py), key is the phone
+    number being tried. Keyed on the phone, NOT on an account id, so
+    guessing at a number that has no account looks identical to guessing at one that does, and so an
+    attacker can't dodge the counter by changing institute_id/student_id in the request.
+    See services/lockout.py. Rows are throwaway; stale ones are purged opportunistically."""
+    __tablename__ = "auth_lockouts"
+    __table_args__ = (UniqueConstraint("scope", "key", name="uq_auth_lockouts_scope_key"),)
+
+    id = Column(UUID(as_uuid=False), primary_key=True, default=gen_uuid)
+    scope = Column(String, nullable=False)
+    key = Column(String, nullable=False)
+    failures = Column(Integer, nullable=False, default=0)  # tries in the current window, counted BEFORE the secret is checked
+    window_started_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    locked_until = Column(DateTime, nullable=True)
+    lock_count = Column(Integer, nullable=False, default=0)  # consecutive lockouts without a success: drives the doubling
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
 class PlatformAdmin(Base):
     """A platform operator (us) - separate from every Teacher/Institute login. Phone-first like the
     rest of the app; created out of band, never through signup."""
@@ -507,3 +554,64 @@ class AdminAuditLog(Base):
     new_value = Column(String, nullable=True)
     note = Column(String, nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class Announcement(Base):
+    """A notice a teacher posts for parents (migration 0020). Same owner scope as Student/Batch:
+    institute_id for an institute-affiliated teacher (the whole team shares it), teacher_id for an
+    independent teacher. batch_id NULL = every batch; set = only that batch's parents."""
+    __tablename__ = "announcements"
+
+    id = Column(UUID(as_uuid=False), primary_key=True, default=gen_uuid)
+    institute_id = Column(UUID(as_uuid=False), ForeignKey("institutes.id"), nullable=True, index=True)
+    teacher_id = Column(UUID(as_uuid=False), ForeignKey("teachers.id"), nullable=True, index=True)  # author
+    batch_id = Column(UUID(as_uuid=False), ForeignKey("batches.id", ondelete="SET NULL"), nullable=True)
+    title = Column(String, nullable=False)
+    body = Column(Text, nullable=False)
+    priority = Column(String, nullable=False, default="normal", server_default="normal")  # migration 0024: normal = in-app only,
+    # important = ALSO sent to student + parent phones when the account's phone alerts are switched on
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    batch = relationship("Batch")
+
+
+class ParentRequest(Base):
+    """A message to the teacher or a parent-teacher-meeting request, sent from the parent
+    dashboard (migration 0020). institute_id / teacher_id are COPIED from the student at send
+    time, so the teacher side can reuse owner_scope() unchanged."""
+    __tablename__ = "parent_requests"
+
+    id = Column(UUID(as_uuid=False), primary_key=True, default=gen_uuid)
+    institute_id = Column(UUID(as_uuid=False), ForeignKey("institutes.id"), nullable=True, index=True)
+    teacher_id = Column(UUID(as_uuid=False), ForeignKey("teachers.id"), nullable=True, index=True)
+    student_id = Column(UUID(as_uuid=False), ForeignKey("students.id"), nullable=False, index=True)
+    kind = Column(String, nullable=False)  # "message" | "ptm"
+    subject = Column(String, nullable=True)
+    body = Column(Text, nullable=False)
+    preferred_time = Column(String, nullable=True)  # ptm only; free text ("Saturday after 5 pm")
+    status = Column(String, nullable=False, default="new")  # new -> seen -> resolved
+    reply = Column(Text, nullable=True)
+    replied_at = Column(DateTime, nullable=True)
+    replied_by_teacher_id = Column(UUID(as_uuid=False), ForeignKey("teachers.id"), nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    student = relationship("Student")
+
+
+class DirectMessage(Base):
+    """B6 (migration 0024). direction 'to_parent': a teacher wrote to ONE parent (sender_teacher_id).
+    direction 'from_student': a student's "please contact me" inquiry to their teachers (no sender row).
+    institute_id / teacher_id are COPIED from the student at send time, like ParentRequest. Deleted with the
+    student; when the teacher is removed only the sender link is cleared, the message stays."""
+    __tablename__ = "direct_messages"
+
+    id = Column(UUID(as_uuid=False), primary_key=True, default=gen_uuid)
+    institute_id = Column(UUID(as_uuid=False), ForeignKey("institutes.id"), nullable=True, index=True)
+    teacher_id = Column(UUID(as_uuid=False), ForeignKey("teachers.id"), nullable=True, index=True)
+    student_id = Column(UUID(as_uuid=False), ForeignKey("students.id"), nullable=False, index=True)
+    direction = Column(String, nullable=False)  # to_parent | from_student
+    sender_teacher_id = Column(UUID(as_uuid=False), ForeignKey("teachers.id"), nullable=True)
+    body = Column(Text, nullable=False)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    student = relationship("Student")

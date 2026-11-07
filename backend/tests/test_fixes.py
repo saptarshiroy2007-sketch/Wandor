@@ -150,7 +150,7 @@ def test_owner_can_make_batches_and_add_students_and_teachers_with_batches():
     b = client.post("/institute/batches", headers=ih, json={"name": "Batch X"})
     assert b.status_code == 200, b.text
     bid = b.json()["id"]
-    t = client.post("/institute/teachers", headers=ih, json={"name": "Tea", "phone": _phone(), "password": "pw1234", "is_owner": False, "batch_ids": [bid]})
+    t = client.post("/institute/teachers", headers=ih, json={"name": "Tea", "phone": _phone(), "password": "pw1234", "batch_ids": [bid]})
     assert t.status_code == 200, t.text
     assert [x["id"] for x in t.json()["batches"]] == [bid]
     s = client.post("/institute/students", headers=ih, json={"name": "Stu", "phone": _phone(), "password": "1234", "batch_id": bid})
@@ -158,11 +158,16 @@ def test_owner_can_make_batches_and_add_students_and_teachers_with_batches():
     assert client.delete(f"/institute/students/{s.json()['id']}", headers=ih).status_code == 200
 
 
-def test_teacher_can_add_student_to_own_batch():
+def test_institute_teacher_cannot_add_students_or_batches_but_freelancer_can():
+    # roles plan: the institute admin owns the roster and batches; a freelancer owns their own
     iid, _ = mk_institute(trial=True)
     tid, h = mk_teacher(institute_id=iid)
-    bid = client.post("/batches", headers=h, json={"name": "Mine"}).json()["id"]
-    r = client.post("/students", headers=h, json={"name": "S", "phone": _phone(), "password": "1234", "batch_id": bid})
+    assert client.post("/batches", headers=h, json={"name": "Mine"}).status_code == 403
+    r = client.post("/students", headers=h, json={"name": "S", "phone": _phone(), "password": "1234"})
+    assert r.status_code == 403, r.text
+    _, fh = mk_teacher(trial=True)
+    bid = client.post("/batches", headers=fh, json={"name": "Mine"}).json()["id"]
+    r = client.post("/students", headers=fh, json={"name": "S", "phone": _phone(), "password": "1234", "batch_id": bid})
     assert r.status_code == 200, r.text
 
 

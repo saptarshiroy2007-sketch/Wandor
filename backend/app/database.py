@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     twilio_auth_token: str = ""
     twilio_from_number: str = ""
 
+    default_country_code: str = "91"  # prepended to bare 10-digit phones when sending WhatsApp/SMS (see services/notify.py)
     whatsapp_phone_number_id: str = ""
     whatsapp_access_token: str = ""
     whatsapp_api_version: str = "v20.0"
@@ -56,16 +57,42 @@ class Settings(BaseSettings):
     # 0 = pass the full amount to the institute/teacher's linked account.
     fee_platform_commission_bps: int = 0
 
+    # ---- CORS ----
+    # Comma-separated allowed browser origins, e.g. "https://wandor-sage.vercel.app". "*" (the old
+    # behaviour) allows any origin. Tokens travel in a header, not a cookie, so "*" is not a CSRF hole,
+    # but production should still list the real origins (and the Capacitor app origin if used).
+    cors_origins: str = "*"
+
     # ---- Rate limiting (see app/ratelimit.py) ----
+    # Behind a reverse proxy (Render, Fly, nginx...) request.client.host is the PROXY, so every user
+    # would share one per-IP bucket. Set true ONLY when exactly one trusted proxy sits in front of the
+    # app: the client IP is then taken from the last X-Forwarded-For hop (the one that proxy appended).
+    rate_limit_trust_forwarded_for: bool = False
     rate_limit_enabled: bool = True  # kill switch
     rate_limit_payment_per_min: int = 10  # POST /payments/create-order, per student
     rate_limit_billing_per_min: int = 5  # POST /billing/subscribe + /billing/change-plan, per account
     rate_limit_login_per_min: int = 10  # POST /auth/*login + password-reset/confirm, per client IP (password guessing)
+    rate_limit_student_inquiry_per_min: int = 5  # POST /students/me/inquiries, per student
+    rate_limit_teacher_message_per_min: int = 20  # POST /parent-messages, per teacher
+    rate_limit_parent_request_per_min: int = 3  # POST /parents/requests (message teacher / request PTM), per parent
     rate_limit_verify_per_min: int = 20  # POST /payments/verify, /parents/verify, /billing/verify (HMAC check + a Razorpay fetch)
+    rate_limit_otp_per_min: int = 5  # POST /auth/*-signup + /auth/password-reset/request (each can send a PAID message), per client IP
+
+    # ---- OTP send-cost caps (see routers/auth.py _send_otp). These are stored in the database, so unlike the
+    # per-IP counters above they hold across several workers and restarts. ----
+    otp_max_per_phone_per_hour: int = 5  # codes sent to one phone number per hour (any role/purpose)
+    otp_max_per_day_total: int = 1000  # hard ceiling on codes sent per rolling 24h across ALL phones; 0 = off. When hit, nobody gets a code until it eases: the price of a bounded bill.
+    otp_indian_numbers_only: bool = True  # only send codes to 10-digit Indian mobiles (6-9...), so nobody can burn money on international/premium numbers
+
+    # ---- Lockout for guessable secrets: parent PINs and student logins (see services/lockout.py) ----
+    pin_max_failures: int = 5  # wrong tries per phone before it locks; 0 = lockout off
+    pin_failure_window_minutes: int = 15  # wrong tries older than this are forgotten
+    pin_lockout_minutes: int = 15  # first lock; each repeat doubles it...
+    pin_lockout_max_hours: int = 24  # ...up to this cap. A teacher/admin resetting the PIN clears it at once.
 
     fee_reminder_enabled: bool = True
     fee_reminder_days_before: int = 3  # send a reminder once a fee's due_date is within this many days
-    fee_reminder_hour: int = 9  # server-local hour (0-23) the daily job fires
+    fee_reminder_hour: int = 9  # hour (0-23, UTC - NOT server-local or IST: 9 here = 2:30pm IST) the daily job fires
     # Meta template used for the daily reminder. The original `fee_reminder` template has NO
     # body variables, so WhatsApp users never saw the amount. To fix that, create a template
     # (suggested name `fee_reminder_v2`) with 4 variables, then set FEE_REMINDER_TEMPLATE to its
@@ -96,9 +123,11 @@ class Settings(BaseSettings):
 
     storage_backend: str = "local"  # "local" or "s3"
     upload_dir: str = "uploads"  # used when storage_backend == "local"
-    s3_bucket: str = ""
-    s3_endpoint_url: str = ""  # set for Cloudflare R2/Backblaze B2, leave blank for real AWS S3
-    s3_public_base_url: str = ""  # e.g. your CDN/custom domain in front of the bucket
+    s3_bucket: str = ""  # must be a PRIVATE bucket: files are only ever handed out as expiring signed links
+    s3_endpoint_url: str = ""  # set for Supabase Storage / Cloudflare R2 / Backblaze B2, leave blank for real AWS S3
+    s3_region: str = ""  # e.g. ap-south-1; Supabase Storage needs it
+    s3_public_base_url: str = ""  # DEPRECATED, ignored: uploads are no longer served from a public URL
+    upload_url_ttl_seconds: int = 3600  # how long a signed file link stays valid
     aws_access_key_id: str = ""
     aws_secret_access_key: str = ""
 

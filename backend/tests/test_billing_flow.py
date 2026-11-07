@@ -91,7 +91,8 @@ class FakeRazorpay:
             def edit(self, sid, data):
                 outer.calls.append(("subscription.edit", sid, data))
                 if outer.edit_error:
-                    raise RuntimeError("Subscriptions cannot be updated when payment mode is UPI")
+                    raise RuntimeError(outer.edit_error if isinstance(outer.edit_error, str)
+                                       else "Subscriptions cannot be updated when payment mode is UPI")
                 return {}
 
         class _Order:
@@ -137,10 +138,10 @@ def _phone():
     return f"90000{_n[0]:05d}"
 
 
-def mk_teacher(institute_id=None, trial=False, is_owner=False):
+def mk_teacher(institute_id=None, trial=False):
     db = SessionLocal()
     t = Teacher(institute_id=institute_id, name="T", phone=_phone(),
-                hashed_password=hash_password("pw"), is_owner=is_owner)
+                hashed_password=hash_password("pw"))
     db.add(t)
     db.commit()
     if trial:
@@ -236,16 +237,15 @@ def test_trial_and_free_limits():
 def test_institute_teacher_cap_and_member_view():
     iid, ih = mk_institute(trial=False)  # Free: 1 teacher
     r = client.post("/institute/teachers", headers=ih,
-                    json={"name": "A", "phone": _phone(), "password": "pw12345", "is_owner": True})
+                    json={"name": "A", "phone": _phone(), "password": "pw12345"})
     assert r.status_code == 200, r.text
     r = client.post("/institute/teachers", headers=ih,
-                    json={"name": "B", "phone": _phone(), "password": "pw12345", "is_owner": False})
+                    json={"name": "B", "phone": _phone(), "password": "pw12345"})
     assert r.status_code == 402 and "1 teacher" in r.json()["detail"], r.text
 
-    # an institute member can view the plan but not change it
+    # roles plan: an institute teacher cannot see OR change the plan (billing is the admin's)
     _, th = mk_teacher(institute_id=iid)
-    me = client.get("/billing/me", headers=th).json()
-    assert me["can_manage"] is False and me["owner_kind"] == "institute"
+    assert client.get("/billing/me", headers=th).status_code == 403
     r = client.post("/billing/subscribe", headers=th, json={"plan": "basic", "cycle": "monthly"})
     assert r.status_code == 403
 
@@ -465,7 +465,7 @@ def test_institute_students_pay_the_institute_account():
     db.query(Institute).filter(Institute.id == iid).update({"razorpay_account_id": "acc_inst1"})
     db.commit()
     db.close()
-    tid, th = mk_teacher(institute_id=iid, is_owner=True)
+    tid, th = mk_teacher(institute_id=iid)
     sid, sh = mk_student(institute_id=iid)
     db = SessionLocal()
     fee = FeeRecord(student_id=sid, amount_due=999.5, due_date=datetime.utcnow() + timedelta(days=1))
@@ -2163,6 +2163,22 @@ def test_upgraded_plan_survives_razorpay_still_reporting_the_old_plan_until_the_
     FAKE.subscriptions[sid]["current_end"] += 31 * 86400
     assert webhook("subscription.charged", "subscription", FAKE.subscriptions[sid], "evt_hold_3").status_code == 200
     assert client.get("/billing/me", headers=h).json()["plan"] == "basic"
+
+
+def test_a_transient_razorpay_error_never_cancels_the_subscription_after_an_upgrade():
+    tid, h, sid = _upgradable("basic", "monthly", days_left=15)
+    o = _start_upgrade(h).json()
+    _upg_payment(o["order_id"], "pay_up_t1")
+    FAKE.edit_error = "gateway timeout"          # not a refusal: the edit may even have worked
+    try:
+        r = _verify_upgrade(h, o["order_id"], "pay_up_t1")
+    finally:
+        FAKE.edit_error = False
+    assert r.status_code == 200, r.text
+    me = r.json()
+    assert (me["plan"], me["cancel_at_period_end"]) == ("pro", False)    # still paid, still renewing
+    assert me["upgrade_renewal"] is None                                  # left open so a retry can finish it
+    assert _cancels(sid) == []
 
 
 def test_upgrade_on_a_upi_subscription_falls_back_to_cancel_at_period_end():
