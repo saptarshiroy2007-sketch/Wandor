@@ -691,3 +691,9 @@ body.dash .mobile-spacer {flex: 1;}
 }
 
 body.dash .hero-meta {text-transform: capitalize}
+/* Sidebar: scroll when taller than the screen */
+body.dash .desktop-sidebar { overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #4a443e transparent; }
+body.dash .desktop-sidebar > * { flex-shrink: 0; }
+body.dash .desktop-sidebar::-webkit-scrollbar { width: 6px; }
+body.dash .desktop-sidebar::-webkit-scrollbar-thumb { background: #4a443e; border-radius: 6px; }
+body.dash .desktop-sidebar::-webkit-scrollbar-track { background: transparent; }
