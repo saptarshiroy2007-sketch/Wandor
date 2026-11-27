@@ -7,7 +7,25 @@ import httpx
 from twilio.rest import Client as TwilioClient
 
 from ..database import settings
+import requests
 
+def send_sms(to_phone: str, message: str) -> bool:
+    """SMS via an Android phone running TextBee."""
+    if not settings.textbee_api_key:
+        return False
+    body = {"recipients": [sms_number(to_phone)], "message": message}
+    if settings.textbee_device_id:
+        body["deviceId"] = settings.textbee_device_id
+    try:
+        r = requests.post(
+            "https://api.textbee.dev/api/v1/gateway/send-sms",
+            headers={"x-api-key": settings.textbee_api_key},
+            json=body,
+            timeout=10,
+        )
+        return r.status_code in (200, 201, 202)
+    except Exception:
+        return False
 
 def international_digits(phone: str) -> str:
     """Phones are STORED as bare digits (schemas.normalize_phone strips +91/91/0), so an Indian mobile is 10
@@ -66,14 +84,6 @@ def send_whatsapp(to_phone: str, message: str, template_name: str | None = None,
         return False
 
 
-def send_sms(to_phone: str, message: str) -> bool:
-    """Fallback channel via Twilio."""
-    try:
-        client = TwilioClient(settings.twilio_account_sid, settings.twilio_auth_token)
-        client.messages.create(body=message, from_=settings.twilio_from_number, to=sms_number(to_phone))
-        return True
-    except Exception:
-        return False
 
 
 def notify(to_phone: str, message: str, template_name: str | None = None,
