@@ -16,9 +16,7 @@ class Settings(BaseSettings):
     test_submit_grace_seconds: int = 120  # slack past duration_minutes before a submit is rejected
     access_token_expire_minutes: int = 1440
 
-    twilio_account_sid: str = ""
-    twilio_auth_token: str = ""
-    twilio_from_number: str = ""
+    textbee_api_key: str = ""
 
     default_country_code: str = "91"  # prepended to bare 10-digit phones when sending WhatsApp/SMS (see services/notify.py)
     whatsapp_phone_number_id: str = ""
