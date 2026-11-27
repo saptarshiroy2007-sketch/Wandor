@@ -10,19 +10,17 @@ from ..database import settings
 import requests
 
 def send_sms(to_phone: str, message: str) -> bool:
-    """SMS via an Android phone running TextBee."""
-    if not settings.textbee_api_key:
-        return False
-    body = {"recipients": [sms_number(to_phone)], "message": message}
-    if settings.textbee_device_id:
-        body["deviceId"] = settings.textbee_device_id
+    """SMS via an Android phone running TextBee. Never raises: a failed SMS must not 500 an endpoint."""
     try:
-        r = requests.post(
-            "https://api.textbee.dev/api/v1/gateway/send-sms",
-            headers={"x-api-key": settings.textbee_api_key},
-            json=body,
-            timeout=10,
-        )
+        key = getattr(settings, "textbee_api_key", "")
+        if not key:
+            return False
+        body = {"recipients": [sms_number(to_phone)], "message": message}
+        device = getattr(settings, "textbee_device_id", "")
+        if device:
+            body["deviceId"] = device
+        r = httpx.post("https://api.textbee.dev/api/v1/gateway/send-sms",
+                       headers={"x-api-key": key}, json=body, timeout=10)
         return r.status_code in (200, 201, 202)
     except Exception:
         return False
